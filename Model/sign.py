@@ -33,29 +33,74 @@ _MARK = "@@sign@@"  # метки в замещающем тексте заглу
 _MARK_NAME = "@@signname@@"  # и имя в кавычках
 _QO = r"(?:&quot;|&apos;|[\"'«“„])"  # открывающая кавычка, как она лежит в XML
 _QC = r"(?:&quot;|&apos;|[\"'»”“])"
-_ALT_RE = re.compile(r'descr="\{\{\s*(?:' + _QO + r'([^{}]+?)' + _QC + r'|([^{}:"]+?))\s*:\s*sign\s*\}\}"')
+_ALT_RE = re.compile(r'\b(descr|title)="\{\{\s*(?:' + _QO + r'([^{}]+?)' + _QC + r'|([^{}:"]+?))\s*:\s*sign\s*\}\}"')
+_ATTR_SIGN_RE = re.compile(r'\b([a-zA-Z0-9_:-]+)="([^"]*\{\{[^{}]*:\s*sign\s*\}\}[^"]*)"')
 _TEXT_NAME_RE = re.compile(r"\{\{\s*" + _QO + r"([^{}]+?)" + _QC + r"\s*:\s*sign\s*\}\}")
+_TEXT_COL_RE = re.compile(r"\{\{\s*([^{}:\"'«»“”„]+?)\s*:\s*sign\s*\}\}")
+_BAD_SIGN_RE = re.compile(r"(?:__|(?<!^[a-zA-Z]):)\s*(?:sign|sing|images?)\b|\{[^{}]*\b(?:sign|sing|images?)\b", re.I)
+
+
+def _missing_col(col: str, item: dict) -> ValueError:
+    cols = ", ".join(k for k in item if isinstance(k, str) and "__" not in k)
+    avail = f" (доступные столбцы: {cols})" if cols else ""
+    return ValueError(
+        f'В шаблоне подпись по столбцу "{col}", но такого столбца нет в данных{avail}.\n'
+        'Проверьте название столбца с учётом заглавных букв или укажите имя человека в кавычках: {{"Иванов И.И.":sign}}.'
+    )
 
 
 def mark_placeholders(xml: str) -> str:
-    """Замещающий текст заглушки {{Поле:sign}} / {{"Имя":sign}} -> метка, чтобы jinja его не трогал."""
+    """Замещающий текст заглушки (descr или title) {{Поле:sign}} / {{"Имя":sign}} -> метка, чтобы jinja его не трогал."""
     def sub(m):
-        name, col = m.group(1), m.group(2)
-        return f'descr="{_MARK_NAME}{name}"' if name is not None else f'descr="{_MARK}{col}"'
-    return _ALT_RE.sub(sub, xml)
+        attr, name, col = m.group(1), m.group(2), m.group(3)
+        return f'{attr}="{_MARK_NAME}{name}"' if name is not None else f'{attr}="{_MARK}{col}"'
+    xml = _ALT_RE.sub(sub, xml)
+    bad = _ATTR_SIGN_RE.search(xml)
+    if bad:
+        attr, val = bad.group(1), html.unescape(bad.group(2))
+        if attr in ("descr", "title"):
+            raise ValueError(
+                f'В «Замещающем тексте» картинки лишний текст вокруг тега подписи: "{val}".\n'
+                'Оставьте там только сам тег, например {{фио:sign}} или {{"Иванов И.И.":sign}}.'
+            )
+        raise ValueError(
+            f'Тег подписи "{val}" найден в служебном свойстве объекта ({attr}).\n'
+            "Укажите его в «Замещающем тексте» картинки или прямо в тексте документа."
+        )
+    return xml
+
+
+class _MissingColSign:
+    """{{Поле:sign}} в тексте, когда столбца нет в данных: ошибка при подстановке."""
+
+    def __init__(self, col: str, context: dict):
+        self.col, self.context = col, context
+
+    def __str__(self):
+        raise _missing_col(self.col, self.context)
 
 
 def mark_text_names(xml: str, tpl, context: dict) -> str:
-    """{{"Имя":sign}} в тексте -> свой ключ в контексте с подписью этого имени."""
+    """{{"Имя":sign}} и отсутствующие {{Столбец:sign}} в тексте -> ключи в контексте."""
     signer = getattr(tpl, "signer", None)
     if signer is None:
         return xml
 
-    def sub(m):
+    def sub_name(m):
         key = f"__signname_{len(context)}"
         context[key] = _TextSign(tpl, signer, html.unescape(m.group(1)), tpl.sign_row)
         return "{{" + key + "}}"
-    return _TEXT_NAME_RE.sub(sub, xml)
+
+    def sub_col(m):
+        col = html.unescape(m.group(1)).strip()
+        if col in context:
+            return m.group(0)
+        key = f"__signmissing_{len(context)}"
+        context[key] = _MissingColSign(col, context)
+        return "{{" + key + "}}"
+
+    xml = _TEXT_NAME_RE.sub(sub_name, xml)
+    return _TEXT_COL_RE.sub(sub_col, xml)
 
 
 _TWINS = str.maketrans("abcehkmoptxy", "авсенкмортху")  # латиница, похожая на кириллицу
@@ -151,24 +196,56 @@ def _fit(drawing, path: Path) -> None:
 
 
 def swap_placeholders(tpl, item: dict, row: int, signer: Signer) -> None:
-    """После render: каждая заглушка с меткой получает свою подпись."""
+    """После render: каждая заглушка с меткой в descr или title получает свою подпись."""
     for part in _story_parts(tpl.docx):
         for docpr in list(part.element.iter(qn("wp:docPr"))):
-            descr = docpr.get("descr", "")
-            if descr.startswith(_MARK_NAME):
-                mark, name = _MARK_NAME, descr[len(_MARK_NAME):]
-            elif descr.startswith(_MARK):
-                mark, col = _MARK, descr[len(_MARK):]
-                if col not in item:
-                    raise ValueError(f'В шаблоне подпись по полю "{col}", а в данных такого столбца нет')
-                name = item[col]
-            else:
-                continue
-            path = signer.pick(name, row)
             drawing = docpr.getparent()
+            cnvpr = drawing.find(".//" + qn("pic:cNvPr"))
+            els = [e for e in (docpr, cnvpr) if e is not None]
+            tags = set()
+            for e in els:
+                for attr in ("descr", "title"):
+                    v = e.get(attr, "")
+                    if v.startswith(_MARK_NAME):
+                        tags.add((_MARK_NAME, v[len(_MARK_NAME):]))
+                    elif v.startswith(_MARK):
+                        tags.add((_MARK, v[len(_MARK):]))
+            if len(tags) > 1:
+                raise ValueError(
+                    f'У картинки "{docpr.get("name", "")}" указаны два разных тега подписи '
+                    "в «Заголовке» и «Описании». Оставьте один."
+                )
+            if not tags:
+                for e in els:
+                    for attr in ("descr", "title"):
+                        v = e.get(attr, "")
+                        if _BAD_SIGN_RE.search(v):
+                            shown = v.replace("__", ":")
+                            raise ValueError(
+                                f'Неверный тег подписи в «Замещающем тексте» картинки: "{shown}".\n'
+                                'Напишите в формате {{Столбец:sign}} или {{"Имя":sign}}.'
+                            )
+                for e in els:
+                    for attr in ("descr", "title"):
+                        if "заглушка_подписи" in e.get(attr, "").lower():
+                            raise ValueError(
+                                "В шаблоне вставлена «заглушка_подписи.png», но в её «Замещающем тексте» "
+                                'не указан тег подписи {{Столбец:sign}} или {{"Имя":sign}}.'
+                            )
+                continue
+            mark, raw_val = next(iter(tags))
+            if mark == _MARK_NAME:
+                name = raw_val
+            else:
+                if raw_val not in item:
+                    raise _missing_col(raw_val, item)
+                name = item[raw_val]
+            path = signer.pick(name, row)
             image = part.package.get_or_add_image_part(io.BytesIO(path.read_bytes()))
             drawing.find(".//" + qn("a:blip")).set(qn("r:embed"), part.relate_to(image, RT.IMAGE))
             _fit(drawing, path)
-            for e in (docpr, drawing.find(".//" + qn("pic:cNvPr"))):
-                if e is not None and e.get("descr", "").startswith(mark):
-                    e.set("descr", str(name))
+            for e in els:
+                for attr in ("descr", "title"):
+                    v = e.get(attr, "")
+                    if v.startswith(mark) or "заглушка_подписи" in v.lower():
+                        e.set(attr, str(name))

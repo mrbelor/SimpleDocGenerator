@@ -45,10 +45,12 @@ class TableGenerator:
         grouped = self._make_grouped_data(data_list, spec)
 
         from docxcompose.composer import Composer
+        from .sign import Signer
+        signer = Signer(path_to_template)
         composer = None
 
         for done, group_item in enumerate(grouped, 1):
-            out_stream = self._render_group(group_item, path_to_template, template_module, config_path, spec)
+            out_stream = self._render_group(group_item, path_to_template, template_module, config_path, spec, signer, done)
 
             if composer is None:
                 composer = Composer(Document(out_stream))
@@ -100,7 +102,7 @@ class TableGenerator:
     # Рендер одной группы
     # ------------------------------------------------------------------
 
-    def _render_group(self, group_item: dict, path_to_template, template_module, config_path, spec) -> io.BytesIO:
+    def _render_group(self, group_item: dict, path_to_template, template_module, config_path, spec, signer=None, row: int = 1) -> io.BytesIO:
         doc = Document(path_to_template)
         marker_paragraph = self._find_marker_paragraph(doc)
 
@@ -114,7 +116,7 @@ class TableGenerator:
         stream.seek(0)
 
         tpl = template_module.MyDocxTemplate(stream)
-        template_module._safe_render(tpl, group_item, config_path=config_path)
+        template_module._safe_render(tpl, group_item, config_path=config_path, signer=signer, row=row)
 
         out = io.BytesIO()
         tpl.save(out)
