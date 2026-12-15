@@ -10,6 +10,13 @@ from .config_manager import ConfigManager
 from constants import APP_NAME, ERR_NO_DATA, ERR_NO_TEMPLATE, ERR_TEMPLATE_FILE_MISSING, TEMPLATE_PLACEHOLDER
 
 
+def _print_exc() -> None:
+    try:
+        traceback.print_exc()
+    except Exception:
+        pass
+
+
 class MainController:
     """Основной контроллер приложения."""
 
@@ -36,7 +43,7 @@ class MainController:
             self.config.save()
             return True, self._source_label()
         except Exception as e:
-            traceback.print_exc()
+            _print_exc()
             return False, f"Ошибка: {e}"
 
     def select_sheet(self, sheet: str | None) -> str:
@@ -106,7 +113,7 @@ class MainController:
             generate_documents(data, str(template_path), output_path, config_path=addr_cfg, progress=progress)
             return True, "Успешно сохранено"
         except Exception as e:
-            traceback.print_exc()
+            _print_exc()
             return False, f"Ошибка: {e}"
 
     def _resolve_output_path(self, template_name: str, custom_path: str | None) -> str:

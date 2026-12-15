@@ -11,6 +11,7 @@ from docxcompose.composer import Composer
 from jinja2 import DebugUndefined, UndefinedError, Environment
 import jinja2.exceptions
 
+from .docmeta import clean_row_dict, extract_template_columns, stamp_letter_anchor, write_docvars
 from .load import traffic_light, get_available_specifiers
 from .sign import Signer, mark_placeholders, mark_text_names, swap_placeholders, text_signs
 
@@ -166,9 +167,12 @@ def _compose_word(data: list, path_to_template: str, config_path: str | None, pr
         return table_doc
 
     # Штатная логика: первый документ инициализирует Composer
+    tpl_cols = extract_template_columns(path_to_template)
+    records_meta = [{"row": clean_row_dict(data[0])}]
     signer = Signer(path_to_template)
     tpl = MyDocxTemplate(path_to_template)
     _safe_render(tpl, data[0], config_path=config_path, signer=signer, row=1)
+    stamp_letter_anchor(tpl.docx, 1)
     stream = io.BytesIO()
     tpl.save(stream)
     composer = _Composer(Document(stream))
@@ -176,10 +180,13 @@ def _compose_word(data: list, path_to_template: str, config_path: str | None, pr
     for done, item in enumerate(data[1:], 2):
         tpl = MyDocxTemplate(path_to_template)
         _safe_render(tpl, item, config_path=config_path, signer=signer, row=done)
+        stamp_letter_anchor(tpl.docx, done)
+        records_meta.append({"row": clean_row_dict(item)})
         composer.doc.add_page_break()
         composer.append(tpl.docx)
         if progress:
             progress(done, len(data))
     if len(data) > 1:  # одна запись: обычный Composer тоже ничего не нумерует
         composer.renumber_all()
+    write_docvars(composer.doc, kind="single", records=records_meta, tpl_cols=tpl_cols)
     return composer

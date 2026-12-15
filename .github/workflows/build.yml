@@ -37,6 +37,7 @@ jobs:
           pyinstaller --noconfirm --onefile --windowed
           --icon "exe_belly/app_icon.ico"
           --add-data "exe_belly;exe_belly"
+          --add-data "Model/address_module/address_config.json;Model/address_module"
           --collect-all docxcompose
           --collect-all customtkinter
           --collect-all tkinterdnd2

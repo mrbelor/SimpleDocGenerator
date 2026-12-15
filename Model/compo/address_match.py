@@ -1,0 +1,91 @@
+"""Сравнение адресов из главной таблицы и из писем.
+
+Использует общий модуль Model/address_module без дублирования конфигов.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from constants import resource
+
+from ..address_module import AddressNormaliser
+
+_SKIP = {"индекс", "обл", "р-н", "г", "с", "п", "рп", "нп"}
+_STREET = {"тер", "мкр", "кв-л", "ш", "пр-кт", "пр-д", "ул", "пер", "наб", "бул", "пл", "туп", "жд ст"}
+_HOUSE_LETTER = re.compile(r"^(\d[\d/]*)\s*([а-я])$")
+# В реестрах УК и некоторых таблицах перед д./корп./лит./кв. нет запятой:
+# "Садовая Д 15 Кв 4", "д. 21 корп.1". Делим их на части до разбора по запятым.
+_INLINE_NUM = re.compile(
+    r"(?<![,\s])\s+((?:д|дом|дм|корп|корпус|кор|стр|строение|кв|квартира|кв-ра|оф|офис)(?:\.\s*|\s+)(?=\d))",
+    re.I,
+)
+_INLINE_LIT = re.compile(
+    r"(?<![,\s])\s+((?:лит|литера|литер)(?:\.\s*|\s+)(?=[а-яёa-z](?:\b|[^а-яёa-z])))",
+    re.I,
+)
+
+_normalisers: dict[str, AddressNormaliser] = {}
+
+
+def _resolve_config(config_path: str | Path | None) -> Path:
+    if config_path and Path(config_path).is_file():
+        return Path(config_path)
+    belly = resource("exe_belly/address_config.json")
+    if belly.is_file():
+        return belly
+    return resource("Model/address_module/address_config.json")
+
+
+def _norm(config_path: str | Path | None = None) -> AddressNormaliser:
+    cfg = str(_resolve_config(config_path))
+    if cfg not in _normalisers:
+        _normalisers[cfg] = AddressNormaliser(cfg)
+    return _normalisers[cfg]
+
+
+def _text(s: str) -> str:
+    return re.sub(r"\s+", " ", s.lower().replace("ё", "е")).strip(" .")
+
+
+@dataclass(frozen=True)
+class AddressKey:
+    fixed: frozenset          # (вид, значение): д, лит, корп, стр, кв, оф
+    streets: frozenset        # названия улиц, территорий, микрорайонов
+    unknown: frozenset        # нераспознанные части
+
+    def matches(self, other: "AddressKey") -> bool:
+        """self - адрес из таблицы, other - адрес из письма."""
+        if self.fixed != other.fixed:
+            return False
+        names = other.streets | other.unknown
+        return self.streets <= names and self.unknown <= names
+
+
+def address_key(raw: str, config_path: str | Path | None = None) -> AddressKey:
+    n = _norm(config_path)
+    prepared = _INLINE_LIT.sub(r", \1", _INLINE_NUM.sub(r", \1", raw))
+    fixed, streets, unknown = set(), set(), set()
+    for chunk in prepared.split(","):
+        chunk = n._clean(chunk)
+        if not chunk:
+            continue
+        canon, value = n._parse_chunk(chunk) or ("?", chunk)
+        value = _text(value)
+        if canon in _SKIP or not value:
+            continue
+        if canon == "д":
+            m = _HOUSE_LETTER.match(value)
+            if m:
+                value = m.group(1)
+                fixed.add(("лит", m.group(2)))
+            fixed.add(("д", value))
+        elif canon in _STREET:
+            streets.add(value)
+        elif canon == "?":
+            unknown.add(value)
+        else:
+            fixed.add((canon, value))
+    return AddressKey(frozenset(fixed), frozenset(streets), frozenset(unknown))

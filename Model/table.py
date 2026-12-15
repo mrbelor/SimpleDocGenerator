@@ -44,22 +44,35 @@ class TableGenerator:
 
         grouped = self._make_grouped_data(data_list, spec)
 
-        from docxcompose.composer import Composer
+        from .docmeta import clean_row_dict, extract_template_columns, write_docvars
         from .sign import Signer
+        tpl_cols = extract_template_columns(path_to_template)
+        records_meta = []
         signer = Signer(path_to_template)
         composer = None
 
         for done, group_item in enumerate(grouped, 1):
-            out_stream = self._render_group(group_item, path_to_template, template_module, config_path, spec, signer, done)
+            out_stream, group_addrs = self._render_group(
+                group_item, path_to_template, template_module, config_path, spec, signer, done
+            )
+            records_meta.append({
+                "uk": str(group_item.get(spec.uk, "")).strip(),
+                "addrs": group_addrs,
+                "rows": [clean_row_dict(r) for r in group_item.get("__table_records__", [])],
+            })
 
             if composer is None:
-                composer = Composer(Document(out_stream))
+                composer = template_module._Composer(Document(out_stream))
             else:
                 composer.doc.add_page_break()
                 composer.append(Document(out_stream))
             if progress:
                 progress(done, len(grouped))
 
+        if composer is not None:
+            if len(grouped) > 1:
+                composer.renumber_all()
+            write_docvars(composer.doc, kind="table", records=records_meta, tpl_cols=tpl_cols)
         return composer
 
     # ------------------------------------------------------------------
@@ -102,13 +115,17 @@ class TableGenerator:
     # Рендер одной группы
     # ------------------------------------------------------------------
 
-    def _render_group(self, group_item: dict, path_to_template, template_module, config_path, spec, signer=None, row: int = 1) -> io.BytesIO:
+    def _render_group(self, group_item: dict, path_to_template, template_module, config_path, spec, signer=None, row: int = 1) -> tuple[io.BytesIO, list[str]]:
+        from .docmeta import stamp_letter_anchor
+
         doc = Document(path_to_template)
         marker_paragraph = self._find_marker_paragraph(doc)
+        records = group_item["__table_records__"]
+        group_addrs = [self._meta_address(item, spec) for item in records]
 
         if marker_paragraph:
             marker_paragraph.text = _TABLE_MARKER_RE.sub("", marker_paragraph.text)
-            table = self._build_table(doc, group_item["__table_records__"], config_path, spec)
+            table = self._build_table(doc, records, config_path, spec)
             marker_paragraph._p.addnext(table._tbl)
 
         stream = io.BytesIO()
@@ -117,11 +134,12 @@ class TableGenerator:
 
         tpl = template_module.MyDocxTemplate(stream)
         template_module._safe_render(tpl, group_item, config_path=config_path, signer=signer, row=row)
+        stamp_letter_anchor(tpl.docx, row)
 
         out = io.BytesIO()
         tpl.save(out)
         out.seek(0)
-        return out
+        return out, [a for a in group_addrs if str(a).strip()]
 
     # ------------------------------------------------------------------
     # Построение таблицы
@@ -198,6 +216,26 @@ class TableGenerator:
 
         normalised = _transform_address_value(addr_str, config_path=config_path)
         return normalised if normalised else addr_str
+
+    def _meta_address(self, item: dict, spec) -> str:
+        """Чистый адрес строки реестра УК для скрытых метаданных docVars (без лишнего 'ул.' перед 'пр-кт')."""
+        addr_raw = str(item.get(spec.addr, "")).strip()
+        if not addr_raw or addr_raw.lower() in ("nan", "none"):
+            addr_raw = ""
+        parts = []
+        settlement = self._build_settlement_prefix(item, spec.np_field)
+        if settlement:
+            parts.append(settlement)
+        if addr_raw:
+            parts.append(addr_raw)
+        house = item.get(spec.house)
+        apt = item.get(spec.apt)
+        low = addr_raw.lower()
+        if self._is_valid(house) and f"д. {house}".lower() not in low and " д." not in low:
+            parts.append(f"д. {self._clean_float(str(house).strip())}")
+        if self._is_valid(apt) and f"кв. {apt}".lower() not in low and " кв." not in low:
+            parts.append(f"кв. {self._clean_float(str(apt).strip())}")
+        return ", ".join(parts)
 
     @staticmethod
     def _capitalise_address(addr_raw: str) -> str:

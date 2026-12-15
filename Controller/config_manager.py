@@ -19,6 +19,9 @@ class ConfigManager:
         "last_data_folder": str(Path.home()),
         "last_template_folder": str(Path.home()),
         "last_output_folder": str(Path.home() / "Downloads"),
+        "last_compo_table_folder": str(Path.home()),
+        "last_compo_words_folder": str(Path.home()),
+        "last_compo_output_folder": str(Path.home() / "Downloads"),
     }
 
     def __init__(self) -> None:
@@ -43,11 +46,11 @@ class ConfigManager:
 
     @staticmethod
     def resource_path(relative_path: str) -> Path:
-        """Абсолютный путь к ресурсу — работает и в dev-режиме, и после PyInstaller."""
+        """Путь к ресурсу - работает и в режиме разработки, и после сборки PyInstaller."""
         try:
             base_path = sys._MEIPASS  # type: ignore[attr-defined]
         except AttributeError:
-            base_path = os.path.abspath(".")
+            base_path = Path(__file__).resolve().parent.parent
         return Path(base_path) / relative_path
 
     @staticmethod
@@ -128,8 +131,11 @@ class ConfigManager:
         return config
 
     def save(self) -> None:
-        with open(self.config_file, "w", encoding="utf-8") as f:
+        self.app_dir.mkdir(parents=True, exist_ok=True)
+        part = self.config_file.with_name(f"{self.config_file.name}.part")
+        with open(part, "w", encoding="utf-8") as f:
             json.dump(self.config, f, ensure_ascii=False, indent=4)
+        os.replace(part, self.config_file)
 
     def get_templates(self) -> list:
         files = []
