@@ -158,17 +158,50 @@ def generate_documents(
     return output_path
 
 
-def _compose_word(data: list, path_to_template: str, config_path: str | None, progress) -> Composer:
+def generate_word_with_map(
+    data: list,
+    path_to_template: str,
+    output_path: str | Path,
+    config_path: str | None = None,
+    progress=None,
+) -> tuple[Path, dict[int, list[int]]]:
+    """Генерирует Word (.docx) и возвращает (путь_файла, {номер_штампа: [индексы_строк_data]})."""
+    output_path = Path(output_path)
+    tagged = [{**rec, "__row_idx__": i} for i, rec in enumerate(data)]
+    letter_map: dict[int, list[int]] = {}
+    doc = _compose_word(tagged, path_to_template, config_path, progress, letter_map=letter_map)
+    part = output_path.with_name(f"{output_path.name}.part")
+    doc.save(str(part))
+    os.replace(part, output_path)
+    return output_path, letter_map
+
+
+def _compose_word(
+    data: list,
+    path_to_template: str,
+    config_path: str | None,
+    progress,
+    letter_map: dict[int, list[int]] | None = None,
+) -> Composer:
     """Все записи в один Word-документ: ветка {{:table}} или по документу на запись."""
     from .table import TableGenerator
     import sys
-    table_doc = TableGenerator().process_table_logic(data, path_to_template, sys.modules[__name__], config_path=config_path, progress=progress)
+    table_doc = TableGenerator().process_table_logic(
+        data,
+        path_to_template,
+        sys.modules[__name__],
+        config_path=config_path,
+        progress=progress,
+        letter_map=letter_map,
+    )
     if table_doc:
         return table_doc
 
     # Штатная логика: первый документ инициализирует Composer
     tpl_cols = extract_template_columns(path_to_template)
     records_meta = [{"row": clean_row_dict(data[0])}]
+    if letter_map is not None:
+        letter_map[1] = [data[0].get("__row_idx__", 0)]
     signer = Signer(path_to_template)
     tpl = MyDocxTemplate(path_to_template)
     _safe_render(tpl, data[0], config_path=config_path, signer=signer, row=1)
@@ -182,6 +215,8 @@ def _compose_word(data: list, path_to_template: str, config_path: str | None, pr
         _safe_render(tpl, item, config_path=config_path, signer=signer, row=done)
         stamp_letter_anchor(tpl.docx, done)
         records_meta.append({"row": clean_row_dict(item)})
+        if letter_map is not None:
+            letter_map[done] = [item.get("__row_idx__", done - 1)]
         composer.doc.add_page_break()
         composer.append(tpl.docx)
         if progress:

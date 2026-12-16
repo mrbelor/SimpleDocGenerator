@@ -6,7 +6,7 @@
 Пример:
   {{УК:Лицевой_счет:Адрес объекта+Дом+Квартира+НП:Дата:Время:table}}
 
-Без аргументов {{:table}} — использует поля по умолчанию.
+Без аргументов {{:table}} - использует поля по умолчанию.
 """
 
 import datetime
@@ -33,7 +33,15 @@ _TableSpec.__new__.__defaults__ = ("УК", None, "Адрес объекта", "�
 class TableGenerator:
     """Обрабатывает шаблоны с тегом {{...:table}}: группирует данные и строит таблицу."""
 
-    def process_table_logic(self, data_list: list, path_to_template, template_module, config_path=None, progress=None):
+    def process_table_logic(
+        self,
+        data_list: list,
+        path_to_template,
+        template_module,
+        config_path=None,
+        progress=None,
+        letter_map: dict[int, list[int]] | None = None,
+    ):
         """
         Точка входа из shablon.py.
         Возвращает собранный документ (сохраняет shablon.py), если шаблон содержит {{...:table}}, иначе False.
@@ -55,10 +63,13 @@ class TableGenerator:
             out_stream, group_addrs = self._render_group(
                 group_item, path_to_template, template_module, config_path, spec, signer, done
             )
+            group_rows = group_item.get("__table_records__", [])
+            if letter_map is not None:
+                letter_map[done] = [r["__row_idx__"] for r in group_rows if "__row_idx__" in r]
             records_meta.append({
                 "uk": str(group_item.get(spec.uk, "")).strip(),
                 "addrs": group_addrs,
-                "rows": [clean_row_dict(r) for r in group_item.get("__table_records__", [])],
+                "rows": [clean_row_dict(r) for r in group_rows],
             })
 
             if composer is None:

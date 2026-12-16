@@ -1,7 +1,10 @@
 # this file is fully vibecoded
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
+import queue
 import re
 import sys
 import threading
@@ -12,27 +15,37 @@ from PIL import Image
 from tkinter import filedialog as fd, messagebox
 from tkinterdnd2 import DND_FILES, REFUSE_DROP, TkinterDnD
 
-from Controller.compo_controller import CompoController
 from Controller.main_controller import MainController
-from View.compo_panel import COLORS, GRAY_BTN, RED_BTN, CompoFrame
 from constants import (
-    INVALID_TEMPLATES,
-    MODE_COMPO,
     MODE_GEN,
-    POPUP_ERRORS,
+    MODE_POST,
+    PACKETS,
     SHEET_ALL,
-    TEMPLATE_PLACEHOLDER,
     VERSION,
 )
 
-# Поддерживаемые форматы при drag-n-drop в режиме «Генератор»
 _DATA_EXTENSIONS = {".xls", ".xlsx", ".csv"}
 _TEMPLATE_EXTENSIONS = {".docx", ".xls", ".xlsx"}
-DND_SPLIT = 45  # % высоты окна: выше -> данные, ниже -> шаблон
 
-GEN_SIZE = (500, 548)
-COMPO_SIZE = (680, 760)
-COMPO_MIN_SIZE = (620, 580)
+PH_SHEET = "- лист -"
+PH_COL = "- столбец -"
+PH_SAVED_TPL = "Выбрать сохранённый..."
+
+WIN_SIZE = (660, 620)
+WIN_MIN_SIZE = (620, 560)
+
+GRAY_BTN = dict(fg_color=("gray75", "gray28"), hover_color=("gray65", "gray38"))
+RED_BTN = dict(fg_color="#c0392b", hover_color="#e74c3c")
+GREEN_BTN = dict(fg_color="#27ae60", hover_color="#2ecc71")
+BLUE_BTN = dict(fg_color="#2980b9", hover_color="#3498db")
+YELLOW_BTN = dict(fg_color="#f39c12", hover_color="#f5b041")
+
+COLORS = {
+    "red": "#e74c3c",
+    "green": "#2ecc71",
+    "orange": "#f39c12",
+    "gray": ("gray45", "gray60"),
+}
 
 
 def _print_exc() -> None:
@@ -47,8 +60,80 @@ def parse_drop(data: str) -> list[str]:
     return [a or b for a, b in re.findall(r"\{([^}]*)\}|(\S+)", data)]
 
 
+class TemplateRow(ctk.CTkFrame):
+    """Строка активного шаблона: имя, переключатель пакета [1][2][3][УК] (или бейдж Excel) и удаление из списка."""
+
+    def __init__(
+        self,
+        parent,
+        name: str,
+        packet: str | None,
+        packets_visible: bool,
+        icon_trash,
+        on_packet,
+        on_remove,
+        **kw,
+    ):
+        super().__init__(parent, fg_color=("gray86", "gray22"), corner_radius=6, **kw)
+        self.tpl_name = name
+        self.is_excel = Path(name).suffix.lower() in (".xls", ".xlsx")
+        self._selected_packet: str | None = packet if packet in PACKETS else None
+        self._on_packet = on_packet
+
+        ctk.CTkLabel(self, text=name, anchor="w", font=("Arial", 12)).pack(
+            side="left", fill="x", expand=True, padx=(10, 6), pady=5
+        )
+        self.del_btn = ctk.CTkButton(
+            self,
+            text="",
+            image=icon_trash,
+            width=30,
+            height=28,
+            command=lambda: on_remove(self.tpl_name),
+            **RED_BTN,
+        )
+        self.del_btn.pack(side="right", padx=(6, 8), pady=5)
+
+        if self.is_excel:
+            self.packet_widget = ctk.CTkLabel(
+                self,
+                text="Excel (без папок)",
+                font=("Arial", 11),
+                text_color=("gray45", "gray62"),
+                fg_color=("gray78", "gray17"),
+                corner_radius=5,
+                width=172,
+                height=28,
+            )
+        else:
+            self.packet_widget = ctk.CTkSegmentedButton(
+                self,
+                values=list(PACKETS),
+                width=172,
+                font=("Arial", 11, "bold"),
+                command=self._handle_packet_click,
+            )
+            if self._selected_packet:
+                self.packet_widget.set(self._selected_packet)
+
+        self.set_packets_visible(packets_visible)
+
+    def _handle_packet_click(self, value: str) -> None:
+        self._selected_packet = value
+        self._on_packet(self.tpl_name, value)
+
+    def set_packets_visible(self, visible: bool) -> None:
+        """Прячет или возвращает кнопки 1/2/3/УК без потери выбранного значения."""
+        if visible:
+            self.packet_widget.pack(side="right", pady=5)
+            if not self.is_excel and self._selected_packet:
+                self.packet_widget.set(self._selected_packet)
+        else:
+            self.packet_widget.pack_forget()
+
+
 class App(ctk.CTk, TkinterDnD.DnDWrapper):
-    """Основное окно приложения DocGenerator (режимы «Генератор» и «Компоновка»)."""
+    """Основное окно приложения SimpleDocGenerator («Генератор» и «Таблица с почты»)."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -56,9 +141,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.controller = MainController()
         self._mode = MODE_GEN
+        self._busy = False
+        self._task: threading.Thread | None = None
+        self._task_text = ""
         self._reset_vis_job = None
-        self._task = None      # поток текущей фоновой работы Генератора
-        self._progress = None  # (готово, всего) от потока генерации
+        self._locked_states: dict = {}
+        self._ui_queue: queue.SimpleQueue = queue.SimpleQueue()
+        self.tpl_rows: list[TemplateRow] = []
 
         appearance = self.controller.config.config.get("appearance_mode", "dark")
         ctk.set_appearance_mode(appearance)
@@ -73,8 +162,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._setup_overlay()
         self._setup_error_popup()
 
-        self.minsize(*GEN_SIZE)
-        self._place(*GEN_SIZE)
+        self.minsize(*WIN_MIN_SIZE)
+        self._place(*WIN_SIZE)
 
         self.drop_target_register(DND_FILES)
         self.dnd_bind("<<DropEnter>>", self._on_drag_enter)
@@ -83,6 +172,25 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.bind_all("<Button-1>", self.hide_error_popup)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._poll_ui_queue()
+
+    # ------------------------------------------------------------------
+    # Очередь главного потока Tk
+    # ------------------------------------------------------------------
+
+    def after_ui(self, fn) -> None:
+        self._ui_queue.put(fn)
+
+    def _poll_ui_queue(self) -> None:
+        if not self.winfo_exists():
+            return
+        while not self._ui_queue.empty():
+            try:
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            fn()
+        self.after(40, self._poll_ui_queue)
 
     # ------------------------------------------------------------------
     # Иконки и геометрия окна (с учётом DPI на Windows)
@@ -103,7 +211,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.icon_sun = load("sun")
         self.icon_moon = load("moon")
-        self.icon_folder = load("folder")
+        self.icon_folder = load("folder", (18, 18))
         self.icon_trash = load("trash", (16, 16))
         self.icon_loading = load("loading")
         self.icon_check = load("check")
@@ -113,7 +221,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.icon_logo = ctk.CTkImage(light_image=logo_img, dark_image=logo_img, size=(36, 36))
 
     def _work_area(self) -> tuple[int, int, int, int]:
-        """Рабочая область экрана без панели задач в реальных пикселях."""
         if sys.platform == "win32":
             try:
                 import ctypes
@@ -135,17 +242,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         y = top + max(0, (area_h - h - title) // 2)
         self.geometry(f"{width}x{height}+{x}+{y}")
 
-    def _resize_to(self, width: int, height: int) -> None:
-        scale = ctk.ScalingTracker.get_window_scaling(self)
-        left, top, area_w, area_h = self._work_area()
-        title = round(40 * scale)
-        height = min(height, int((area_h - title) / scale))
-        w, h = round(width * scale), round(height * scale)
-        cur_x, cur_y = self.winfo_x(), self.winfo_y()
-        x = max(left, min(cur_x, left + max(0, area_w - w)))
-        y = max(top, min(cur_y, top + max(0, area_h - h - title)))
-        self.geometry(f"{width}x{height}+{x}+{y}")
-
     # ------------------------------------------------------------------
     # Построение UI
     # ------------------------------------------------------------------
@@ -154,20 +250,26 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._build_header()
         self._build_mode_switcher()
 
-        # Контейнер привычного режима «Генератор»
+        # Основной раздел «Генератор»
         self.gen_container = ctk.CTkFrame(self, fg_color="transparent")
         self.gen_container.pack(fill="both", expand=True)
-        self._build_main_frame(self.gen_container)
-        self._build_action_buttons(self.gen_container)
-        self.progress_bar = ctk.CTkProgressBar(self)
-        self.status_label = ctk.CTkLabel(self.gen_container, text="", font=("Arial", 12))
-        self.status_label.pack(pady=(0, 10))
-        self.update_save_info()
 
-        # Контейнер режима «Компоновка»
-        self.compo_frame = CompoFrame(self, icon_folder=self.icon_folder, icon_trash=self.icon_trash)
-        self.compo_controller = CompoController(self.compo_frame, self.controller.config)
-        self.compo_frame.controller = self.compo_controller
+        self._build_data_card(self.gen_container)
+        self._build_templates_card(self.gen_container)
+        self._build_action_area(self.gen_container)
+
+        self.progress_bar = ctk.CTkProgressBar(self)
+        self.status_label = ctk.CTkLabel(
+            self.gen_container, text="", font=("Arial", 12), wraplength=610
+        )
+        self.status_label.pack(pady=(0, 8))
+
+        # Плейсхолдер раздела «Таблица с почты» (реализуется в Глобальном обновлении 2)
+        self.post_container = self._build_post_placeholder()
+
+        self._rebuild_template_rows()
+        self._apply_split_folders_ui()
+        self.update_save_info()
 
     def _build_header(self) -> None:
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -184,7 +286,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             header,
             text="",
             image=self.icon_sun if mode == "dark" else self.icon_moon,
-            width=40, height=40,
+            width=40,
+            height=40,
             fg_color=("gray70", "gray30"),
             hover_color=("gray60", "gray40"),
             text_color=("black", "white"),
@@ -195,7 +298,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _build_mode_switcher(self) -> None:
         self.mode_switch = ctk.CTkSegmentedButton(
             self,
-            values=[MODE_GEN, MODE_COMPO],
+            values=[MODE_GEN, MODE_POST],
             height=30,
             font=("Arial", 13, "bold"),
             command=self._on_mode_change,
@@ -203,204 +306,335 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.mode_switch.set(MODE_GEN)
         self.mode_switch.pack(fill="x", padx=20, pady=(8, 0))
 
-    def set_mode_switch_enabled(self, enabled: bool) -> None:
-        self.mode_switch.configure(state="normal" if enabled else "disabled")
+    def _build_post_placeholder(self) -> ctk.CTkFrame:
+        frame = ctk.CTkFrame(self, fg_color="transparent")
+        card = ctk.CTkFrame(frame, border_width=1, corner_radius=8)
+        card.pack(fill="both", expand=True, padx=20, pady=16)
+        ctk.CTkLabel(
+            card,
+            text="ТАБЛИЦА С ПОЧТЫ",
+            font=("Arial", 15, "bold"),
+        ).pack(pady=(90, 8))
+        ctk.CTkLabel(
+            card,
+            text="Раздел сопоставления отчёта Почты России в разработке.",
+            font=("Arial", 13),
+            text_color="gray",
+        ).pack()
+        return frame
 
-    def is_busy(self) -> bool:
-        gen_busy = self._task is not None
-        compo_busy = bool(getattr(self, "compo_controller", None) and self.compo_controller.busy)
-        return gen_busy or compo_busy
+    def _build_data_card(self, parent) -> None:
+        self.data_card = ctk.CTkFrame(parent, border_width=1, corner_radius=8)
+        self.data_card.pack(fill="x", padx=20, pady=(10, 0))
 
-    def _on_mode_change(self, new_mode: str) -> None:
-        if new_mode == self._mode:
-            return
-        if self.is_busy():
-            self.mode_switch.set(self._mode)
-            if self._mode == MODE_GEN:
-                self.show_status("Подождите окончания обработки...", "orange")
-            else:
-                self.compo_frame.set_status("Подождите окончания обработки...", "orange")
-            return
+        ctk.CTkLabel(
+            self.data_card, text="ДАННЫЕ (EXCEL / CSV)", font=("Arial", 13, "bold")
+        ).pack(anchor="w", padx=12, pady=(9, 3))
 
-        self.hide_error_popup()
-        self._mode = new_mode
-        if new_mode == MODE_COMPO:
-            self.gen_container.pack_forget()
-            self.compo_frame.pack(fill="both", expand=True)
-            self.minsize(*COMPO_MIN_SIZE)
-            self._resize_to(*COMPO_SIZE)
-        else:
-            self.compo_frame.pack_forget()
-            self.gen_container.pack(fill="both", expand=True)
-            self.minsize(*GEN_SIZE)
-            self._resize_to(*GEN_SIZE)
-
-    def _build_main_frame(self, parent) -> None:
-        frame = ctk.CTkFrame(parent)
-        frame.pack(fill="both", expand=True, padx=20, pady=(12, 14))
-
-        # Секция ДАННЫЕ
-        ctk.CTkLabel(frame, text="ДАННЫЕ (Excel / CSV)", font=("Arial", 14, "bold")).pack(pady=(10, 5))
-        self.data_path_label = ctk.CTkLabel(frame, text="Файл не выбран", text_color="gray", wraplength=400)
-        self.data_path_label.pack(pady=5)
-        ctk.CTkButton(
-            frame, text=" Выбрать файл данных",
-            image=self.icon_folder, compound="left",
-            fg_color=("gray75", "gray25"), hover_color=("gray65", "gray35"),
-            text_color=("black", "white"),
+        fr = ctk.CTkFrame(self.data_card, fg_color="transparent")
+        fr.pack(fill="x", padx=12, pady=2)
+        self.data_path_label = ctk.CTkLabel(
+            fr,
+            text="файл не выбран - перетащите сюда или выберите кнопкой справа",
+            text_color="gray",
+            anchor="w",
+        )
+        self.data_path_label.pack(side="left", fill="x", expand=True)
+        self.pick_data_btn = ctk.CTkButton(
+            fr,
+            text="",
+            image=self.icon_folder,
+            width=36,
+            height=30,
             command=self.select_data_file,
-        ).pack(pady=5)
+            **GRAY_BTN,
+        )
+        self.pick_data_btn.pack(side="left", padx=(6, 3))
+        self.clear_data_btn = ctk.CTkButton(
+            fr,
+            text="",
+            image=self.icon_trash,
+            width=36,
+            height=30,
+            command=self.clear_data_file,
+            **RED_BTN,
+        )
+        self.clear_data_btn.pack(side="left")
 
-        self._build_sheet_controls(frame)
+        dr = ctk.CTkFrame(self.data_card, fg_color="transparent")
+        dr.pack(fill="x", padx=12, pady=(4, 2))
+        ctk.CTkLabel(dr, text="Лист:", font=("Arial", 11)).pack(side="left", padx=(0, 4))
+        self.sheet_var = ctk.StringVar(value=PH_SHEET)
+        self.sheet_menu = ctk.CTkOptionMenu(
+            dr,
+            variable=self.sheet_var,
+            values=[PH_SHEET],
+            width=132,
+            dynamic_resizing=False,
+            text_color=("black", "white"),
+            command=self.on_sheet_change,
+            state="disabled",
+        )
+        self.sheet_menu.pack(side="left", padx=(0, 14))
 
-        self.data_separator = ctk.CTkFrame(frame, height=2, fg_color="gray30")
-        self.data_separator.pack(fill="x", padx=20, pady=15)
+        self.addr_col_title = ctk.CTkLabel(dr, text="Столбец с адресом:", font=("Arial", 11))
+        self.addr_col_title.pack(side="left", padx=(0, 4))
+        self.col_var = ctk.StringVar(value=PH_COL)
+        self.col_menu = ctk.CTkOptionMenu(
+            dr,
+            variable=self.col_var,
+            values=[PH_COL],
+            width=176,
+            dynamic_resizing=False,
+            text_color=("black", "white"),
+            command=self.on_address_column_change,
+            state="disabled",
+        )
+        self.col_menu.pack(side="left")
 
-        # Секция ШАБЛОН
-        ctk.CTkLabel(frame, text="ШАБЛОН (Word / Excel)", font=("Arial", 14, "bold")).pack(pady=5)
-        self._build_template_controls(frame)
+        tr = ctk.CTkFrame(self.data_card, fg_color="transparent")
+        tr.pack(fill="x", padx=12, pady=(2, 8))
+        self.trim_var = ctk.BooleanVar(value=False)
+        self.trim_cb = ctk.CTkCheckBox(
+            tr,
+            text="очищать адрес после 3-ей запятой",
+            variable=self.trim_var,
+            command=self.on_trim_toggle,
+            font=("Arial", 10),
+            text_color=("gray52", "gray50"),
+            checkbox_width=13,
+            checkbox_height=13,
+            corner_radius=3,
+            border_width=1,
+            border_color=("gray65", "gray42"),
+            fg_color=("gray60", "gray36"),
+            hover_color=("gray52", "gray44"),
+            checkmark_color=("white", "gray82"),
+        )
+        self.trim_cb.pack(side="left")
 
-        ctk.CTkButton(
-            frame, text=" Открыть папку шаблонов",
-            image=self.icon_folder, compound="left",
-            width=200, height=28,
-            fg_color=("gray75", "gray25"), hover_color=("gray65", "gray35"),
+    def _build_templates_card(self, parent) -> None:
+        self.tpl_card = ctk.CTkFrame(parent, border_width=1, corner_radius=8)
+        self.tpl_card.pack(fill="both", expand=True, padx=20, pady=(10, 0))
+
+        # Верхняя строка шапки (3В): ШАБЛОНЫ слева, тумблер «Раскладывать по папкам» справа
+        th = ctk.CTkFrame(self.tpl_card, fg_color="transparent")
+        th.pack(fill="x", padx=12, pady=(8, 4))
+        ctk.CTkLabel(th, text="ШАБЛОНЫ", font=("Arial", 13, "bold")).pack(side="left")
+
+        self.split_var = ctk.BooleanVar(value=self.controller.split_folders)
+        self.split_switch = ctk.CTkSwitch(
+            th,
+            text="Раскладывать по папкам",
+            variable=self.split_var,
+            command=self.on_split_folders_toggle,
+            font=("Arial", 11),
+            switch_width=38,
+            switch_height=19,
+        )
+        self.split_switch.pack(side="right")
+
+        # Панель выбора шаблона (1А): [Выбрать сохранённый... v] [+] ... [📁 Открыть папку шаблонов]
+        bar = ctk.CTkFrame(self.tpl_card, fg_color="transparent")
+        bar.pack(fill="x", padx=12, pady=(0, 6))
+
+        self.saved_tpl_var = ctk.StringVar(value=PH_SAVED_TPL)
+        self.saved_tpl_menu = ctk.CTkOptionMenu(
+            bar,
+            variable=self.saved_tpl_var,
+            values=self._saved_dropdown_values(),
+            width=235,
+            height=29,
+            dynamic_resizing=False,
+            text_color=("black", "white"),
+            command=self.on_pick_saved_template,
+        )
+        self.saved_tpl_menu.pack(side="left", padx=(0, 5))
+        self.saved_tpl_menu.bind("<Enter>", lambda _e: self.refresh_saved_templates_menu())
+        self.saved_tpl_menu.bind("<Button-1>", lambda _e: self.refresh_saved_templates_menu(), add="+")
+
+        self.add_disk_btn = ctk.CTkButton(
+            bar,
+            text="+",
+            width=32,
+            height=29,
+            font=("Arial", 16, "bold"),
+            text_color=("black", "white"),
+            command=self.select_template_files,
+            **GRAY_BTN,
+        )
+        self.add_disk_btn.pack(side="left")
+
+        self.open_tpl_dir_btn = ctk.CTkButton(
+            bar,
+            text=" Открыть папку шаблонов",
+            image=self.icon_folder,
+            compound="left",
+            height=29,
+            font=("Arial", 12),
             text_color=("black", "white"),
             command=self.controller.open_templates_folder,
-        ).pack(pady=(5, 0))
+            **GRAY_BTN,
+        )
+        self.open_tpl_dir_btn.pack(side="right")
 
-    def _build_sheet_controls(self, parent) -> None:
-        """Выбор листа. Строка скрыта, пока в файле не окажется больше одного листа."""
-        self.sheet_row = ctk.CTkFrame(parent, fg_color="transparent")
+        self.tpl_list_frame = ctk.CTkScrollableFrame(
+            self.tpl_card,
+            corner_radius=6,
+            fg_color=("gray92", "gray17"),
+        )
+        self.tpl_list_frame.pack(fill="both", expand=True, padx=12, pady=(0, 10))
+        self.tpl_hint = ctk.CTkLabel(
+            self.tpl_list_frame,
+            text="Выберите шаблон из списка выше, нажмите «+» или перетащите файлы сюда.",
+            text_color="gray",
+            font=("Arial", 12),
+        )
 
-        ctk.CTkLabel(self.sheet_row, text="Лист:").pack(side="left", padx=(0, 5))
+    def _build_action_area(self, parent) -> None:
+        """Нижняя зона фиксированной высоты, чтобы окно не прыгало при переключении тумблера."""
+        self.action_box = ctk.CTkFrame(parent, fg_color="transparent", height=76)
+        self.action_box.pack(fill="x", padx=20, pady=(10, 0))
+        self.action_box.pack_propagate(False)
 
-        self.sheet_var = ctk.StringVar(value=SHEET_ALL)
-        self.sheet_dropdown = ctk.CTkOptionMenu(
-            self.sheet_row,
-            values=[SHEET_ALL],
-            variable=self.sheet_var,
-            width=160,
+        # Режим «Раскладывать по папкам» = ВКЛ -> одна широкая зелёная кнопка «Сформировать...»
+        self.folder_mode_bar = ctk.CTkFrame(self.action_box, fg_color="transparent")
+        self.folder_gen_btn = ctk.CTkButton(
+            self.folder_mode_bar,
+            text="Сформировать...",
+            height=46,
+            font=("Arial", 14, "bold"),
             text_color=("black", "white"),
-            dynamic_resizing=True,
-            command=self.on_sheet_change,
+            command=self.on_click_generate_folders,
+            **GREEN_BTN,
         )
-        self.sheet_dropdown.pack(side="left")
+        self.folder_gen_btn.pack(fill="x", pady=(4, 0))
 
-    def _build_template_controls(self, parent) -> None:
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(pady=5)
+        # Режим «Раскладывать по папкам» = ВЫКЛ -> две привычные кнопки старого Генератора
+        self.plain_mode_bar = ctk.CTkFrame(self.action_box, fg_color="transparent")
+        self.plain_mode_bar.columnconfigure((0, 1), weight=1)
 
-        self.template_var = ctk.StringVar()
-        self.template_var.trace_add("write", self.update_save_info)
-        templates = self.controller.get_templates()
-
-        self.template_dropdown = ctk.CTkOptionMenu(
-            row,
-            values=templates or [TEMPLATE_PLACEHOLDER],
-            variable=self.template_var,
-            width=125,
-            text_color=("black", "white"),
-            dynamic_resizing=True,
-        )
-        self.template_dropdown.pack(side="left", padx=(0, 5))
-        self.template_var.set(templates[0] if templates else TEMPLATE_PLACEHOLDER)
-
-        self.template_dropdown.bind("<Enter>", lambda _: self.update_templates_list())
-        self.template_dropdown.bind("<Button-1>", lambda _: self.update_templates_list(), add="+")
-
-        add_btn = ctk.CTkButton(
-            row, text="+", width=30, height=30,
-            font=("Arial", 16, "bold"), anchor="center",
-            fg_color=("gray75", "gray25"), hover_color=("gray65", "gray35"),
-            text_color=("black", "white"),
-            command=self.select_template_file,
-        )
-        add_btn.pack(side="left", padx=2)
-        add_btn.bind("<Enter>", lambda _: self.show_status("Добавить новый шаблон", "gray"))
-        add_btn.bind("<Leave>", lambda _: self.show_status("", "gray"))
-
-        del_btn = ctk.CTkButton(
-            row, text="", image=self.icon_trash, width=30, height=30,
-            fg_color="#c0392b", hover_color="#e74c3c", anchor="center",
-            command=self.delete_template,
-        )
-        del_btn.pack(side="left", padx=2)
-        del_btn.bind("<Enter>", lambda _: self.show_status("Удалить текущий шаблон", "red"))
-        del_btn.bind("<Leave>", lambda _: self.show_status("", "gray"))
-
-    def _build_action_buttons(self, parent) -> None:
-        outer = ctk.CTkFrame(parent, fg_color="transparent")
-        outer.pack(fill="x", padx=40, pady=(6, 0))
-
-        left_col = ctk.CTkFrame(outer, fg_color="transparent")
-        left_col.pack(side="left", expand=True, fill="x", padx=(0, 5))
+        left_col = ctk.CTkFrame(self.plain_mode_bar, fg_color="transparent")
+        left_col.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
         self.gen_btn = ctk.CTkButton(
-            left_col, text="Сформировать", height=45,
-            font=("Arial", 14, "bold"), fg_color="#27ae60", hover_color="#2ecc71",
+            left_col,
+            text="Сформировать",
+            height=45,
+            font=("Arial", 14, "bold"),
             text_color=("black", "white"),
-            command=self.generate,
+            command=self.on_click_generate_plain,
+            **GREEN_BTN,
         )
         self.gen_btn.pack(fill="x")
-        self.gen_btn.bind("<Enter>", lambda _: self.show_status("Сохранить результат в текущую папку", "gray"))
-        self.gen_btn.bind("<Leave>", lambda _: self.show_status("", "gray"))
 
         self.save_info_label = ctk.CTkLabel(
-            left_col, text=f"Папка: {self.controller.get_save_folder_name()}",
-            font=("Arial", 12), text_color="gray", height=12,
+            left_col,
+            text=f"Папка: {self.controller.get_save_folder_name()}",
+            font=("Arial", 12),
+            text_color="gray",
+            height=14,
         )
         self.save_info_label.pack(fill="x")
 
         self.save_name_label = ctk.CTkLabel(
-            left_col, text="Имя: не определено",
-            font=("Arial", 12), text_color="gray", height=12,
+            left_col,
+            text="Имя: не определено",
+            font=("Arial", 12),
+            text_color="gray",
+            height=14,
         )
         self.save_name_label.pack(fill="x")
 
         self.gen_as_btn = ctk.CTkButton(
-            outer, text="Сформировать как...", height=45,
-            font=("Arial", 14, "bold"), fg_color="#2980b9", hover_color="#3498db",
+            self.plain_mode_bar,
+            text="Сформировать как...",
+            height=45,
+            font=("Arial", 14, "bold"),
             text_color=("black", "white"),
-            command=self.generate_as,
+            command=self.on_click_generate_plain_as,
+            **BLUE_BTN,
         )
-        self.gen_as_btn.pack(side="left", expand=True, fill="x", padx=(5, 0), anchor="n")
-        self.gen_as_btn.bind("<Enter>", lambda _: self.show_status("Выбрать имя и папку для сохранения", "gray"))
-        self.gen_as_btn.bind("<Leave>", lambda _: self.show_status("", "gray"))
+        self.gen_as_btn.grid(row=0, column=1, sticky="new", padx=(6, 0))
 
     def _setup_overlay(self) -> None:
         self.overlay_frame = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
 
         self._ov_top = ctk.CTkFrame(
-            self.overlay_frame, fg_color=("gray95", "gray5"),
-            border_width=4, border_color="#3498db", corner_radius=16,
+            self.overlay_frame,
+            fg_color=("gray95", "gray5"),
+            border_width=4,
+            border_color="#3498db",
+            corner_radius=16,
         )
         self._ov_top_lbl = ctk.CTkLabel(
-            self._ov_top, text="Данные (Excel / CSV)",
-            font=("Arial", 20, "bold"), text_color="#3498db",
+            self._ov_top,
+            text="⬆  Данные (Excel / CSV)",
+            font=("Arial", 20, "bold"),
+            text_color="#3498db",
         )
         self._ov_top_lbl.place(relx=0.5, rely=0.5, anchor="center")
 
         self._ov_bot = ctk.CTkFrame(
-            self.overlay_frame, fg_color=("gray95", "gray5"),
-            border_width=4, border_color="#e67e22", corner_radius=16,
+            self.overlay_frame,
+            fg_color=("gray95", "gray5"),
+            border_width=4,
+            border_color="#e67e22",
+            corner_radius=16,
         )
         self._ov_bot_lbl = ctk.CTkLabel(
-            self._ov_bot, text="Шаблон (Word / Excel)",
-            font=("Arial", 20, "bold"), text_color="#e67e22",
+            self._ov_bot,
+            text="⬇  Шаблоны (Word / Excel)",
+            font=("Arial", 20, "bold"),
+            text_color="#e67e22",
         )
         self._ov_bot_lbl.place(relx=0.5, rely=0.5, anchor="center")
 
     def _setup_error_popup(self) -> None:
         self.error_frame = ctk.CTkFrame(self, fg_color="#e74c3c", corner_radius=0)
         self.error_label = ctk.CTkLabel(
-            self.error_frame, text="Неверный формат файла!",
-            text_color="white", font=("Arial", 14, "bold"),
+            self.error_frame,
+            text="Неверный формат файла!",
+            text_color="white",
+            font=("Arial", 14, "bold"),
         )
         self.error_label.pack(padx=20, pady=15)
 
     # ------------------------------------------------------------------
-    # Ошибки, модальные окна и статус
+    # Переключение режимов и тема
+    # ------------------------------------------------------------------
+
+    def is_busy(self) -> bool:
+        return self._busy or (self._task is not None and self._task.is_alive())
+
+    def _on_mode_change(self, new_mode: str) -> None:
+        if new_mode == self._mode:
+            return
+        if self.is_busy():
+            self.mode_switch.set(self._mode)
+            self.show_status("Подождите окончания обработки...", "orange")
+            return
+        self.hide_error_popup()
+        self._mode = new_mode
+        if new_mode == MODE_POST:
+            self.gen_container.pack_forget()
+            self.post_container.pack(fill="both", expand=True)
+        else:
+            self.post_container.pack_forget()
+            self.gen_container.pack(fill="both", expand=True)
+
+    def toggle_theme(self) -> None:
+        if ctk.get_appearance_mode() == "Dark":
+            new_mode = "light"
+            self.theme_btn.configure(image=self.icon_moon)
+        else:
+            new_mode = "dark"
+            self.theme_btn.configure(image=self.icon_sun)
+        ctk.set_appearance_mode(new_mode)
+        self.controller.set_appearance_mode(new_mode)
+
+    # ------------------------------------------------------------------
+    # Модальные окна (ошибки, предупреждения и перезапись папок)
     # ------------------------------------------------------------------
 
     def show_error_popup(self, message: str = "Неверный формат файла!") -> None:
@@ -412,58 +646,140 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if hasattr(self, "error_frame") and self.error_frame.winfo_ismapped():
             self.error_frame.place_forget()
 
-    def show_status(self, text: str, color: str) -> None:
-        color_map = {
-            "red": "#e74c3c",
-            "green": "#2ecc71",
-            "orange": "#f39c12",
-            "gray": ("gray60", "gray40"),
-        }
-        self.status_label.configure(text=text, text_color=color_map.get(color, ("black", "white")))
+    def show_status(self, text: str, color: str = "gray") -> None:
+        self.status_label.configure(text=text, text_color=COLORS.get(color, ("black", "white")))
 
     def show_modal_error(self, title: str, text: str) -> None:
-        """Модальное окно ошибки (откладывается через after, чтобы не подвесить Проводник при drop)."""
+        """Модальное окно ошибки (прокручиваемое для длинных списков строк)."""
         self.after(10, lambda: self._error_window(title, text))
 
     def _error_window(self, title: str, text: str) -> None:
         win = ctk.CTkToplevel(self)
         win.title(title)
-        win.geometry(f"460x210+{self.winfo_rootx() + 100}+{self.winfo_rooty() + 180}")
-        win.resizable(False, False)
+        long_text = text.count("\n") >= 5 or len(text) > 260
+        w, h = (540, 340) if long_text else (470, 220)
+        win.geometry(f"{w}x{h}+{self.winfo_rootx() + 60}+{self.winfo_rooty() + 140}")
+        win.resizable(long_text, long_text)
         win.transient(self)
         win.after(250, lambda: self._set_icon(win))
-        ctk.CTkLabel(
-            win, text=text, justify="left", wraplength=420,
-            text_color=COLORS["red"], font=("Arial", 13),
-        ).pack(anchor="w", padx=20, pady=(20, 10), fill="both", expand=True)
+
+        if long_text:
+            box = ctk.CTkTextbox(
+                win, wrap="word", font=("Arial", 13), text_color=COLORS["red"]
+            )
+            box.insert("1.0", text)
+            box.configure(state="disabled")
+            box.pack(fill="both", expand=True, padx=18, pady=(18, 10))
+        else:
+            ctk.CTkLabel(
+                win,
+                text=text,
+                justify="left",
+                wraplength=430,
+                text_color=COLORS["red"],
+                font=("Arial", 13),
+            ).pack(anchor="w", padx=20, pady=(20, 10), fill="both", expand=True)
+
         ctk.CTkButton(
-            win, text="Понятно", command=win.destroy, width=120,
-            text_color=("black", "white"), **GRAY_BTN,
+            win,
+            text="Понятно",
+            command=win.destroy,
+            width=130,
+            text_color=("black", "white"),
+            **GRAY_BTN,
         ).pack(pady=(0, 16))
         win.after(50, lambda: (win.grab_set(), win.focus_force()))
         win.bind("<Return>", lambda _e: win.destroy())
         win.bind("<Escape>", lambda _e: win.destroy())
         self.wait_window(win)
 
-    def ask_overwrite_modal(self, folders: list[Path]) -> bool:
-        """Модальный диалог подтверждения перезаписи папок компоновки."""
+    def ask_warning_modal(self, warnings: list[str]) -> bool:
+        """Модальное окно предупреждений: красная «Остановить» и жёлтая «Продолжить\\n(игнорировать)»."""
         win = ctk.CTkToplevel(self)
-        win.title("Папки уже есть")
-        win.geometry(f"520x340+{self.winfo_rootx() + 80}+{self.winfo_rooty() + 150}")
+        win.title("Предупреждение")
+        win.geometry(f"560x370+{self.winfo_rootx() + 50}+{self.winfo_rooty() + 120}")
+        win.transient(self)
+        win.after(250, lambda: self._set_icon(win))
+        answer = {"continue": False}
+
+        ctk.CTkLabel(
+            win,
+            text=f"Обнаружены предупреждения ({len(warnings)} шт.):",
+            font=("Arial", 13, "bold"),
+            text_color=COLORS["orange"],
+            anchor="w",
+        ).pack(fill="x", padx=18, pady=(14, 6))
+
+        box = ctk.CTkTextbox(win, height=190, wrap="word", font=("Arial", 12))
+        body = "\n\n".join(f"- {w}" for w in warnings)
+        box.insert("1.0", body)
+        box.configure(state="disabled")
+        box.pack(fill="both", expand=True, padx=18)
+
+        btns = ctk.CTkFrame(win, fg_color="transparent")
+        btns.pack(fill="x", padx=18, pady=14)
+        btns.columnconfigure((0, 1), weight=1)
+
+        def close(go_on: bool) -> None:
+            answer["continue"] = go_on
+            win.destroy()
+
+        ctk.CTkButton(
+            btns,
+            text="Остановить",
+            height=46,
+            font=("Arial", 13, "bold"),
+            text_color="white",
+            command=lambda: close(False),
+            **RED_BTN,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        ctk.CTkButton(
+            btns,
+            text="Продолжить\n(игнорировать)",
+            height=46,
+            font=("Arial", 13, "bold"),
+            text_color="#111111",
+            command=lambda: close(True),
+            **YELLOW_BTN,
+        ).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+
+        win.protocol("WM_DELETE_WINDOW", lambda: close(False))
+        win.bind("<Escape>", lambda _e: close(False))
+        win.after(50, lambda: (win.grab_set(), win.focus_force()))
+        self.wait_window(win)
+        return answer["continue"]
+
+    def ask_overwrite_modal(self, existing: list[Path], base_dir: Path | None = None) -> bool:
+        """Модальный диалог подтверждения перезаписи существующих файлов и папок."""
+        win = ctk.CTkToplevel(self)
+        win.title("Файлы или папки уже есть")
+        win.geometry(f"540x350+{self.winfo_rootx() + 60}+{self.winfo_rooty() + 130}")
         win.transient(self)
         win.after(250, lambda: self._set_icon(win))
         answer = {"ok": False}
+
         ctk.CTkLabel(
             win,
-            text=f"В папке для результата уже есть папки ({len(folders)} шт.).\n"
-                 "Перезаписать: эти папки будут удалены целиком и созданы заново.",
+            text=f"В выбранной папке уже есть файлы или папки ({len(existing)} шт.).\n"
+                 "Перезаписать: они будут обновлены заново.",
             justify="left",
-            wraplength=480,
+            wraplength=500,
         ).pack(anchor="w", padx=16, pady=(14, 6))
-        box = ctk.CTkTextbox(win, height=170, wrap="word")
-        box.insert("1.0", "\n".join(f.name for f in folders))
+
+        def _disp(p: Path) -> str:
+            if base_dir is not None:
+                try:
+                    return str(p.relative_to(base_dir))
+                except ValueError:
+                    pass
+            return p.name
+
+        box = ctk.CTkTextbox(win, height=175, wrap="word")
+        box.insert("1.0", "\n".join(_disp(f) for f in existing))
         box.configure(state="disabled")
         box.pack(fill="both", expand=True, padx=16)
+
         btns = ctk.CTkFrame(win, fg_color="transparent")
         btns.pack(fill="x", padx=16, pady=12)
 
@@ -472,44 +788,45 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             win.destroy()
 
         ctk.CTkButton(
-            btns, text="Отмена", command=lambda: close(False),
-            text_color=("black", "white"), **GRAY_BTN,
+            btns,
+            text="Отмена",
+            command=lambda: close(False),
+            text_color=("black", "white"),
+            **GRAY_BTN,
         ).pack(side="right")
         ctk.CTkButton(
-            btns, text="Перезаписать", command=lambda: close(True), **RED_BTN,
+            btns,
+            text="Перезаписать",
+            command=lambda: close(True),
+            text_color="white",
+            **RED_BTN,
         ).pack(side="right", padx=(0, 8))
+
         win.protocol("WM_DELETE_WINDOW", lambda: close(False))
+        win.bind("<Escape>", lambda _e: close(False))
         win.after(50, lambda: (win.grab_set(), win.focus_force()))
         self.wait_window(win)
         return answer["ok"]
 
     # ------------------------------------------------------------------
-    # Drag-n-drop (переключается по активному режиму)
+    # Drag-n-drop
     # ------------------------------------------------------------------
 
     def _drops_closed(self) -> bool:
-        return self.is_busy() or self.grab_current() is not None
+        return self._mode != MODE_GEN or self.is_busy() or self.grab_current() is not None
+
+    def _split_y_in_window(self) -> int:
+        self.update_idletasks()
+        return self.data_card.winfo_rooty() - self.winfo_rooty() + self.data_card.winfo_height() + 5
 
     def _on_drag_enter(self, event):
         if self._drops_closed():
             return REFUSE_DROP
         self.hide_error_popup()
         h = max(self.winfo_height(), 1)
-        if self._mode == MODE_COMPO:
-            self._ov_top_lbl.configure(text="⬆  Главная таблица (Excel)")
-            self._ov_bot_lbl.configure(text="⬇  Письма (Word .docx)")
-            split = min(max(self.compo_frame.split_y_in_window() / h, 0.15), 0.75)
-            self._ov_top.place(relx=0.02, rely=0.01, relwidth=0.96, relheight=split - 0.02)
-            self._ov_bot.place(relx=0.02, rely=split + 0.01, relwidth=0.96, relheight=0.98 - split - 0.01)
-        else:
-            self._ov_top_lbl.configure(text="Данные (Excel / CSV)")
-            self._ov_bot_lbl.configure(text="Шаблон (Word / Excel)")
-            top_h = (DND_SPLIT - 2) / 100
-            bot_y = (DND_SPLIT + 2) / 100
-            bot_h = (96 - DND_SPLIT) / 100
-            self._ov_top.place(relx=0.02, rely=0.02, relwidth=0.96, relheight=top_h)
-            self._ov_bot.place(relx=0.02, rely=bot_y, relwidth=0.96, relheight=bot_h)
-
+        split = min(max(self._split_y_in_window() / h, 0.18), 0.72)
+        self._ov_top.place(relx=0.02, rely=0.01, relwidth=0.96, relheight=split - 0.02)
+        self._ov_bot.place(relx=0.02, rely=split + 0.01, relwidth=0.96, relheight=0.98 - split - 0.01)
         self.overlay_frame.place(relx=0, rely=0, relwidth=1, relheight=1)
         self.overlay_frame.lift()
         self.update_idletasks()
@@ -533,48 +850,46 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return event.action
 
         rel_y = event.y_root - self.winfo_rooty()
-
-        if self._mode == MODE_COMPO:
-            paths = [Path(p) for p in raw_paths]
-            if rel_y < self.compo_frame.split_y_in_window():
-                self.compo_controller.drop_table(paths)
-            else:
-                self.compo_controller.drop_words(paths)
-            return event.action
-
-        drop_top = rel_y < self.winfo_height() * DND_SPLIT / 100
-        if drop_top:
+        if rel_y < self._split_y_in_window():
             if len(raw_paths) == 1 and os.path.splitext(raw_paths[0])[1].lower() in _DATA_EXTENSIONS:
                 self.process_data_file(raw_paths[0])
             else:
-                self.show_error_popup()
+                names = ", ".join(os.path.basename(p) for p in raw_paths)
+                self.show_modal_error(
+                    "Не тот файл",
+                    "В верхнюю зону «Данные» нужно перетащить один файл Excel или CSV (.xlsx, .xls, .csv).\n\n"
+                    f"Перетащено: {names}\n\nШаблоны Word/Excel перетащите ниже, в зону «Шаблоны».",
+                )
         else:
-            if all(os.path.splitext(p)[1].lower() in _TEMPLATE_EXTENSIONS for p in raw_paths):
-                for p in raw_paths:
-                    self.process_template_file(p)
-            else:
-                self.show_error_popup()
+            bad: list[str] = []
+            has_doc = False
+            for p in raw_paths:
+                ext = os.path.splitext(p)[1].lower()
+                if ext in _TEMPLATE_EXTENSIONS:
+                    self._import_template_path(p)
+                else:
+                    bad.append(os.path.basename(p))
+                    if ext == ".doc":
+                        has_doc = True
+            if bad:
+                hint = (
+                    "\n\nСтарый формат .doc (Word 97-2003) не поддерживается: пересохраните файл в Word как .docx."
+                    if has_doc else ""
+                )
+                self.show_modal_error(
+                    "Не тот файл",
+                    "Шаблоны - это файлы Word (.docx) или Excel (.xlsx, .xls).\n\n"
+                    f"Не добавлены: {', '.join(bad)}{hint}",
+                )
         return event.action
 
     # ------------------------------------------------------------------
-    # Тема
-    # ------------------------------------------------------------------
-
-    def toggle_theme(self) -> None:
-        if ctk.get_appearance_mode() == "Dark":
-            new_mode = "light"
-            self.theme_btn.configure(image=self.icon_moon)
-        else:
-            new_mode = "dark"
-            self.theme_btn.configure(image=self.icon_sun)
-        ctk.set_appearance_mode(new_mode)
-        self.controller.set_appearance_mode(new_mode)
-
-    # ------------------------------------------------------------------
-    # Данные (режим «Генератор»)
+    # Данные, листы, столбец адреса и галочка 3-ей запятой
     # ------------------------------------------------------------------
 
     def select_data_file(self) -> None:
+        if self.is_busy():
+            return
         self.hide_error_popup()
         path = fd.askopenfilename(
             initialdir=self.controller.get_last_data_folder(),
@@ -584,243 +899,488 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.process_data_file(path)
 
     def process_data_file(self, path: str) -> None:
-        self._in_background(
-            lambda: self.controller.load_source(path),
-            self._data_loaded,
-            f"Читаю {os.path.basename(path)}",
-        )
+        if self.is_busy():
+            return
+        self._set_busy(True)
+        self.show_status(f"Читаю {os.path.basename(path)}...", "gray")
+        self.progress_bar.configure(mode="indeterminate")
+        self.progress_bar.start()
+        self.progress_bar.place(relx=0.5, rely=1, y=-2, anchor="s", relwidth=0.92)
 
-    def _data_loaded(self, success: bool, msg: str) -> None:
-        if success:
+        def worker() -> None:
+            ok, msg = self.controller.load_source(path)
+            self.after_ui(lambda: self._on_data_loaded(ok, msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_data_loaded(self, ok: bool, msg: str) -> None:
+        self.progress_bar.stop()
+        self.progress_bar.place_forget()
+        self._set_busy(False)
+        if ok:
             self._flash_data_label(msg)
-            self.update_sheets_list()
+            self._refresh_sheet_and_column_menus()
             self.update_save_info()
+            self.show_status("", "gray")
         else:
             self.show_status(msg, "red")
 
+    def clear_data_file(self) -> None:
+        if self.is_busy():
+            return
+        self.controller.clear_source()
+        self.data_path_label.configure(
+            text="файл не выбран - перетащите сюда или выберите кнопкой справа",
+            text_color="gray",
+        )
+        self._refresh_sheet_and_column_menus()
+        self.update_save_info()
+        self.show_status("", "gray")
+
     def _flash_data_label(self, msg: str) -> None:
         self.data_path_label.configure(text=msg, text_color="#2ecc71")
-        self.after(2000, lambda: self.data_path_label.configure(text_color=("black", "white")))
+        self.after(
+            1800,
+            lambda: self.data_path_label.configure(
+                text_color=("black", "white") if self.controller.source else "gray"
+            ),
+        )
 
-    def update_sheets_list(self) -> None:
-        """Показывает выбор листа только когда листов больше одного."""
+    def _refresh_sheet_and_column_menus(self) -> None:
         sheets = self.controller.get_sheets()
+        if not sheets:
+            self.sheet_menu.configure(values=[PH_SHEET], state="disabled")
+            self.sheet_var.set(PH_SHEET)
+            self.col_menu.configure(values=[PH_COL], state="disabled")
+            self.col_var.set(PH_COL)
+            return
+
         if len(sheets) > 1:
-            self.sheet_dropdown.configure(values=[SHEET_ALL] + sheets)
-            self.sheet_var.set(SHEET_ALL)
-            self.sheet_row.pack(pady=(0, 5), before=self.data_separator)
+            vals = sheets if self.controller.split_folders else [SHEET_ALL] + sheets
+            self.sheet_menu.configure(values=vals, state="normal")
+            eff = self.controller.effective_sheet()
+            self.sheet_var.set(eff if eff in vals else (SHEET_ALL if eff is None else sheets[0]))
         else:
-            self.sheet_row.pack_forget()
+            self.sheet_menu.configure(values=sheets, state="disabled")
+            self.sheet_var.set(sheets[0])
+
+        cols = self.controller.get_columns()
+        if cols and self.controller.split_folders:
+            self.col_menu.configure(values=cols, state="normal")
+        else:
+            self.col_menu.configure(values=cols or [PH_COL], state="disabled")
+
+        cur_col = self.controller.address_column
+        self.col_var.set(cur_col if (cur_col and cur_col in cols) else PH_COL)
 
     def on_sheet_change(self, choice: str) -> None:
-        """Переключает лист без перечитывания файла."""
-        self._flash_data_label(self.controller.select_sheet(None if choice == SHEET_ALL else choice))
+        if self.is_busy():
+            return
+        msg = self.controller.select_sheet(choice)
+        self._flash_data_label(msg)
+        self._refresh_sheet_and_column_menus()
+        if self.controller.split_folders and self.controller.address_column:
+            ok, vmsg = self.controller.validate_current_addresses()
+            self.show_status(vmsg, "gray" if ok else "red")
+        else:
+            self.show_status("", "gray")
+
+    def on_address_column_change(self, column: str) -> None:
+        if self.is_busy() or column == PH_COL:
+            return
+        ok, msg = self.controller.select_address_column(column)
+        self.show_status(msg, "gray" if ok else "red")
+
+    def on_trim_toggle(self) -> None:
+        if self.is_busy():
+            return
+        ok, msg = self.controller.set_trim_3rd_comma(bool(self.trim_var.get()))
+        if msg:
+            self.show_status(msg, "gray" if ok else "red")
 
     # ------------------------------------------------------------------
-    # Шаблоны (режим «Генератор»)
+    # Шаблоны и тумблер «Раскладывать по папкам» (1А + 3В)
     # ------------------------------------------------------------------
 
-    def select_template_file(self) -> None:
+    def _saved_dropdown_values(self) -> list[str]:
+        saved = self.controller.get_saved_templates()
+        return [PH_SAVED_TPL] + saved if saved else [PH_SAVED_TPL]
+
+    def refresh_saved_templates_menu(self) -> None:
+        if self.controller.sync_active_with_disk():
+            self._rebuild_template_rows()
+        vals = self._saved_dropdown_values()
+        if list(self.saved_tpl_menu.cget("values")) != vals:
+            self.saved_tpl_menu.configure(values=vals)
+        self.saved_tpl_var.set(PH_SAVED_TPL)
+
+    def on_pick_saved_template(self, choice: str) -> None:
+        self.saved_tpl_var.set(PH_SAVED_TPL)
+        if self.is_busy() or not choice or choice == PH_SAVED_TPL:
+            return
+        ok, msg = self.controller.add_active_from_saved(choice)
+        if ok:
+            self._append_template_row(choice, None)
+            self.update_save_info()
+            self.show_status("", "gray")
+        else:
+            self.show_status(msg, "orange")
+
+    def select_template_files(self) -> None:
+        if self.is_busy():
+            return
         self.hide_error_popup()
-        path = fd.askopenfilename(
+        paths = fd.askopenfilenames(
             initialdir=self.controller.get_last_template_folder(),
-            filetypes=[("Шаблон", "*.docx *.xls *.xlsx")],
+            filetypes=[("Шаблоны Word / Excel", "*.docx *.xls *.xlsx")],
         )
-        if path:
-            self.process_template_file(path)
+        for p in paths:
+            self._import_template_path(p)
 
-    def process_template_file(self, path: str) -> None:
-        success, name = self.controller.add_template(path)
-        if success:
-            self.update_templates_list(select_name=name)
-
-    def delete_template(self) -> None:
-        self.hide_error_popup()
-        name = self.template_var.get()
-        if name and name not in INVALID_TEMPLATES:
-            if self.controller.remove_template(name):
-                self.update_templates_list(select_name=TEMPLATE_PLACEHOLDER)
-                self.show_status(f"Удалено: {name}", "orange")
-
-    def update_templates_list(self, select_name: str | None = None) -> None:
-        templates = self.controller.get_templates()
-        new_values = templates or [TEMPLATE_PLACEHOLDER]
-
-        if list(self.template_dropdown.cget("values")) != new_values:
-            self.template_dropdown.configure(values=new_values)
-
-        current = self.template_var.get()
-        if select_name:
-            self.template_var.set(select_name)
-        elif current not in new_values:
-            self.template_var.set(TEMPLATE_PLACEHOLDER)
-
-    # ------------------------------------------------------------------
-    # Генерация (режим «Генератор»)
-    # ------------------------------------------------------------------
-
-    def _is_template_selected(self) -> bool:
-        return self.template_var.get() not in INVALID_TEMPLATES
-
-    def generate(self) -> None:
-        self.hide_error_popup()
-        if not self._is_template_selected():
-            self.show_error_popup("Шаблон не выбран!")
+    def _import_template_path(self, path: str) -> None:
+        ok, msg, added_new = self.controller.import_and_add_template(path)
+        if not ok:
+            self.show_modal_error("Ошибка шаблона", msg)
             return
-        self.update_templates_list()
-        if not self._is_template_selected():
-            self.show_error_popup("Шаблон не выбран!")
-            return
-        self._generate(self.template_var.get())
-
-    def generate_as(self) -> None:
-        self.hide_error_popup()
-        if not self._is_template_selected():
-            self.show_error_popup("Шаблон не выбран!")
-            return
-        self.update_templates_list()
-        template = self.template_var.get()
-        if not template or template in INVALID_TEMPLATES:
-            self.show_error_popup("Шаблон не выбран!")
-            return
-
-        tmpl_suffix = os.path.splitext(template)[1].lower()
-        if tmpl_suffix in (".xls", ".xlsx"):
-            out_ext, filetypes = tmpl_suffix, [("Excel", f"*{tmpl_suffix}")]
+        self.refresh_saved_templates_menu()
+        if added_new:
+            self._append_template_row(msg, None)
+            self.update_save_info()
+            self.show_status("", "gray")
         else:
-            out_ext, filetypes = ".docx", [("Word Document", "*.docx")]
+            self.show_status(f'Шаблон "{msg}" обновлён в библиотеке.', "green")
 
-        path = fd.asksaveasfilename(
-            initialdir=self.controller.get_last_output_folder(),
-            defaultextension=out_ext,
-            initialfile=self.controller.get_suggested_filename(template),
-            filetypes=filetypes,
+    def _rebuild_template_rows(self) -> None:
+        for r in self.tpl_rows:
+            r.destroy()
+        self.tpl_rows.clear()
+
+        if not self.controller.active_templates:
+            self.tpl_hint.pack(pady=28)
+            return
+
+        self.tpl_hint.pack_forget()
+        for item in self.controller.active_templates:
+            self._append_template_row(item["name"], item["packet"])
+
+    def _append_template_row(self, name: str, packet: str | None) -> None:
+        self.tpl_hint.pack_forget()
+        row = TemplateRow(
+            self.tpl_list_frame,
+            name=name,
+            packet=packet,
+            packets_visible=self.controller.split_folders,
+            icon_trash=self.icon_trash,
+            on_packet=self._on_row_packet,
+            on_remove=self._on_row_remove,
         )
-        if path:
-            self._generate(template, path)
+        row.pack(fill="x", pady=(0, 5), padx=3)
+        self.tpl_rows.append(row)
 
-    def _generate(self, template: str, path: str | None = None) -> None:
-        work = lambda: self.controller.generate_document(
-            template, custom_path=path, progress=self._set_progress
-        )
-        name = os.path.basename(path) if path else self.controller.get_output_name()
-        if self._in_background(work, self._finish_generation, f"Формирую {name}"):
-            self._start_loading()
+    def _on_row_packet(self, name: str, packet: str) -> None:
+        if self.is_busy():
+            return
+        self.controller.set_template_packet(name, packet)
 
-    def _set_progress(self, done: int, total: int) -> None:
-        """Зовётся из потока генерации: только запоминаем, рисует _poll_task."""
-        self._progress = (done, total)
-
-    def _finish_generation(self, success: bool, msg: str) -> None:
-        if success:
-            self._show_success()
-        else:
-            self._stop_loading()
-            if msg in POPUP_ERRORS:
-                self.show_error_popup(msg)
-            else:
-                self.show_status(msg, "red")
+    def _on_row_remove(self, name: str) -> None:
+        if self.is_busy():
+            return
+        self.controller.remove_active_template(name)
+        for r in self.tpl_rows:
+            if r.tpl_name == name:
+                r.destroy()
+                self.tpl_rows.remove(r)
+                break
+        if not self.tpl_rows:
+            self.tpl_hint.pack(pady=28)
         self.update_save_info()
 
-    # ------------------------------------------------------------------
-    # Фоновая работа (режим «Генератор»)
-    # ------------------------------------------------------------------
-
-    def _in_background(self, work, done, text: str) -> bool:
+    def on_split_folders_toggle(self) -> None:
         if self.is_busy():
-            self.show_status("Подождите, идёт обработка...", "orange")
-            return False
-        box = []
+            self.split_var.set(self.controller.split_folders)
+            return
+        enabled = bool(self.split_var.get())
+        self.controller.set_split_folders(enabled)
+        self._apply_split_folders_ui()
+        if self.controller.source:
+            self.data_path_label.configure(text=self.controller.get_source_label())
+        if enabled and self.controller.source and self.controller.address_column:
+            ok, msg = self.controller.validate_current_addresses()
+            self.show_status(msg, "gray" if ok else "red")
+        else:
+            self.show_status("", "gray")
 
-        def target():
+    def _apply_split_folders_ui(self) -> None:
+        """Обновляет кнопки 1/2/3/УК, блок адреса и нижние кнопки без потери состояния."""
+        enabled = self.controller.split_folders
+        for row in self.tpl_rows:
+            row.set_packets_visible(enabled)
+
+        self.addr_col_title.configure(text_color=("black", "white") if enabled else "gray50")
+        self.trim_cb.configure(state="normal" if enabled else "disabled")
+        self._refresh_sheet_and_column_menus()
+
+        if enabled:
+            self.plain_mode_bar.pack_forget()
+            self.folder_mode_bar.pack(fill="x", expand=True)
+        else:
+            self.folder_mode_bar.pack_forget()
+            self.plain_mode_bar.pack(fill="x", expand=True)
+            self.update_save_info()
+
+    # ------------------------------------------------------------------
+    # Нажатия кнопок формирования (с мгновенным «⌛ Проверка...»)
+    # ------------------------------------------------------------------
+
+    def on_click_generate_folders(self) -> None:
+        """Кнопка «Сформировать...» при включённой раскладке по папкам."""
+        self._start_preflight_then(self.folder_gen_btn, "Сформировать...", self._continue_folders_after_check)
+
+    def on_click_generate_plain(self) -> None:
+        """Зелёная кнопка «Сформировать» в режиме без папок."""
+        self._start_preflight_then(self.gen_btn, "Сформировать", lambda res: self._continue_plain_after_check(res, False))
+
+    def on_click_generate_plain_as(self) -> None:
+        """Синяя кнопка «Сформировать как...» в режиме без папок."""
+        self._start_preflight_then(self.gen_as_btn, "Сформировать как...", lambda res: self._continue_plain_after_check(res, True))
+
+    def _start_preflight_then(self, clicked_btn: ctk.CTkButton, orig_text: str, next_step) -> None:
+        if self.is_busy():
+            return
+        self.hide_error_popup()
+        self._cancel_reset_job()
+
+        # Мгновенная визуальная реакция интерфейса на клик
+        self._set_busy(True)
+        clicked_btn.configure(text="⌛ Проверка...", image=None)
+        self.show_status("Проверка данных и шаблонов...", "gray")
+        self.update_idletasks()
+
+        def worker() -> None:
             try:
-                box.append(work())
+                res = self.controller.run_preflight()
             except Exception as e:
                 _print_exc()
-                box.append((False, f"Ошибка: {e}"))
+                from Model.pipeline import CheckResult
+                res = CheckResult(errors=[f"Ошибка проверки: {e}"])
+            self.after_ui(lambda: self._finish_preflight(clicked_btn, orig_text, res, next_step))
 
-        self._progress = None
-        self.set_mode_switch_enabled(False)
-        self.progress_bar.configure(mode="indeterminate")
-        self.progress_bar.start()
-        self.progress_bar.place(relx=0.5, rely=1, y=-2, anchor="s", relwidth=0.84)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_preflight(self, clicked_btn: ctk.CTkButton, orig_text: str, res, next_step) -> None:
+        clicked_btn.configure(text=orig_text, image=None)
+        self.update_idletasks()
+
+        if res.has_errors:
+            self._set_busy(False)
+            self.show_status("Проверка не пройдена.", "red")
+            self.show_modal_error("Ошибка проверки", "\n\n".join(res.errors))
+            return
+
+        if res.has_warnings:
+            if not self.ask_warning_modal(res.warnings):
+                self._set_busy(False)
+                self.show_status("Остановлено пользователем.", "orange")
+                return
+
+        self.show_status("", "gray")
+        next_step(res)
+
+    def _continue_folders_after_check(self, check_res) -> None:
+        chosen = fd.askdirectory(initialdir=self.controller.get_last_output_folder())
+        if not chosen:
+            self._set_busy(False)
+            self.show_status("", "gray")
+            return
+
+        output_dir = Path(chosen)
+        # Сразу запоминаем выбранную папку, чтобы следующие запуски открывались прямо в ней по Enter
+        self.controller.remember_output_folder(output_dir)
+        self.update_save_info()
+
+        existing = self.controller.get_existing_targets(output_dir, check_res)
+        if existing and not self.ask_overwrite_modal(existing, base_dir=output_dir):
+            self._set_busy(False)
+            self.show_status("Сборка отменена: существующие папки не тронуты.", "gray")
+            return
+
+        self._run_generation_worker(
+            active_btn=self.folder_gen_btn,
+            orig_text="Сформировать...",
+            task_name="Формирование и раскладка по папкам",
+            work_fn=lambda prog, ask_warn: self.controller.execute_folder_pipeline(
+                check_res, output_dir, progress=prog, confirm_warnings=ask_warn
+            ),
+            on_success=self._on_folder_pipeline_done,
+        )
+
+    def _continue_plain_after_check(self, check_res, ask_target: bool) -> None:
+        specs = self.controller.get_template_specs()
+        custom_file: str | None = None
+        custom_dir: str | None = None
+
+        if ask_target:
+            if len(specs) == 1:
+                tpl = specs[0]
+                ext = tpl.path.suffix.lower()
+                if ext in (".xls", ".xlsx"):
+                    out_ext, filetypes = ext, [("Excel", f"*{ext}")]
+                else:
+                    out_ext, filetypes = ".docx", [("Word Document", "*.docx")]
+                picked = fd.asksaveasfilename(
+                    initialdir=self.controller.get_last_output_folder(),
+                    defaultextension=out_ext,
+                    initialfile=self.controller.get_suggested_filename(tpl.name),
+                    filetypes=filetypes,
+                )
+                if not picked:
+                    self._set_busy(False)
+                    return
+                custom_file = picked
+            else:
+                picked_dir = fd.askdirectory(initialdir=self.controller.get_last_output_folder())
+                if not picked_dir:
+                    self._set_busy(False)
+                    return
+                custom_dir = picked_dir
+                self.controller.remember_output_folder(picked_dir)
+                self.update_save_info()
+
+        btn = self.gen_as_btn if ask_target else self.gen_btn
+        orig = "Сформировать как..." if ask_target else "Сформировать"
+        self._run_generation_worker(
+            active_btn=btn,
+            orig_text=orig,
+            task_name="Формирование файлов",
+            work_fn=lambda prog, _ask_warn: self.controller.execute_plain_files(
+                check_res, custom_file_path=custom_file, custom_dir_path=custom_dir, progress=prog
+            ),
+            on_success=self._on_plain_files_done,
+        )
+
+    def _run_generation_worker(self, active_btn: ctk.CTkButton, orig_text: str, task_name: str, work_fn, on_success) -> None:
+        active_btn.configure(text=" Загрузка...", image=self.icon_loading, compound="left")
+        self.progress_bar.configure(mode="determinate")
+        self.progress_bar.set(0)
+        self.progress_bar.place(relx=0.5, rely=1, y=-2, anchor="s", relwidth=0.92)
+        self._task_text = task_name
+
+        def report_prog(done: int, total: int, text: str) -> None:
+            frac = min(max(done / max(1, total), 0.0), 1.0)
+            self.after_ui(lambda f=frac, t=text: (self.progress_bar.set(f), self.show_status(t, "gray")))
+
+        def confirm_warnings_sync(warnings: list[str]) -> bool:
+            ev = threading.Event()
+            holder = {"ok": False}
+
+            def _ask_on_ui() -> None:
+                holder["ok"] = self.ask_warning_modal(warnings)
+                ev.set()
+
+            self.after_ui(_ask_on_ui)
+            ev.wait()
+            return holder["ok"]
+
+        def target() -> None:
+            try:
+                result = work_fn(report_prog, confirm_warnings_sync)
+                self.after_ui(lambda: self._finish_worker_ok(active_btn, orig_text, result, on_success))
+            except Exception as e:
+                _print_exc()
+                err_msg = str(e)
+                self.after_ui(lambda: self._finish_worker_err(active_btn, orig_text, err_msg))
+
         self._task = threading.Thread(target=target, daemon=True)
         self._task.start()
-        self._task_text = text
-        self.after(0, lambda: self._poll_task(box, done, text))
-        return True
 
-    def _poll_task(self, box: list, done, text: str) -> None:
-        if not self._task.is_alive():
-            self._task = None
-            self.progress_bar.stop()
-            self.progress_bar.place_forget()
-            self.set_mode_switch_enabled(True)
-            self.show_status("", "gray")
-            done(*box[0])
+    def _finish_worker_ok(self, active_btn: ctk.CTkButton, orig_text: str, result, on_success) -> None:
+        self._task = None
+        self.progress_bar.stop()
+        self.progress_bar.place_forget()
+        self.update_save_info()
+        on_success(active_btn, orig_text, result)
+
+    def _finish_worker_err(self, active_btn: ctk.CTkButton, orig_text: str, err_msg: str) -> None:
+        self._task = None
+        self.progress_bar.stop()
+        self.progress_bar.place_forget()
+        active_btn.configure(text=orig_text, image=None)
+        self._set_busy(False)
+        self.show_status("Ошибка при формировании.", "red")
+        self.show_modal_error("Ошибка", err_msg)
+
+    def _on_folder_pipeline_done(self, active_btn: ctk.CTkButton, orig_text: str, result) -> None:
+        if result is None:
+            active_btn.configure(text=orig_text, image=None)
+            self._set_busy(False)
+            self.show_status("Остановлено пользователем: папка результата не изменена.", "orange")
             return
-        status = f"{text}..."
-        if self._progress:
-            ready, total = self._progress
-            if ready < total:
-                self.progress_bar.stop()
-                self.progress_bar.configure(mode="determinate")
-                self.progress_bar.set(ready / total)
-                status = f"{text}: {ready} из {total}"
-            else:
-                self.progress_bar.configure(mode="indeterminate")
-                self.progress_bar.start()
-                status = "Сохраняю файл..."
-        self.show_status(status, "gray")
-        self.after(100, lambda: self._poll_task(box, done, text))
+        self._flash_button_checkmark(active_btn, orig_text)
+        self._set_busy(False)
+        self.show_status(
+            f"Готово: папок адресов {result.folders_count}, шаблонов {result.templates_count}, "
+            f"нарезано PDF {result.sliced_pdfs_count}.",
+            "green",
+        )
 
-    def _on_close(self) -> None:
-        if self.compo_controller.busy:
-            self.compo_frame.set_status("Дождитесь окончания работы, потом закройте окно.", "orange")
-            return
-        if self._task and self._task.is_alive() and not messagebox.askyesno(
-            "Идёт обработка",
-            f"{self._task_text}...\n\nЗакрыть программу? Работа прервётся, файл не сохранится.",
-            icon="warning",
-        ):
-            return
-        self.compo_controller.cleanup()
-        self.destroy()
+    def _on_plain_files_done(self, active_btn: ctk.CTkButton, orig_text: str, saved_paths: list[Path]) -> None:
+        self._flash_button_checkmark(active_btn, orig_text)
+        self._set_busy(False)
+        if len(saved_paths) == 1:
+            self.show_status(f"Готово: {saved_paths[0].name}", "green")
+        else:
+            self.show_status(f"Готово: сохранено файлов - {len(saved_paths)} шт.", "green")
 
-    # ------------------------------------------------------------------
-    # Анимация кнопок (режим «Генератор»)
-    # ------------------------------------------------------------------
-
-    def _start_loading(self) -> None:
+    def _flash_button_checkmark(self, btn: ctk.CTkButton, orig_text: str) -> None:
         self._cancel_reset_job()
-        self.gen_btn.configure(text=" Загрузка...", image=self.icon_loading, compound="left", state="disabled")
-        self.gen_as_btn.configure(state="disabled")
+        btn.configure(text="", image=self.icon_check)
 
-    def _stop_loading(self) -> None:
-        self._cancel_reset_job()
-        self.gen_btn.configure(text="Сформировать", image=None, state="normal")
-        self.gen_as_btn.configure(state="normal")
+        def reset_vis() -> None:
+            if btn.winfo_exists():
+                btn.configure(text=orig_text, image=None)
 
-    def _show_success(self) -> None:
-        self.gen_btn.configure(text="", image=self.icon_check, state="disabled")
-        self.after(1500, lambda: self.gen_btn.configure(state="normal"))
-        self.after(1500, lambda: self.gen_as_btn.configure(state="normal"))
-
-        def reset_vis():
-            if self.gen_btn.cget("text") == "":
-                self.gen_btn.configure(text="Сформировать", image=None)
-
-        self._reset_vis_job = self.after(2000, reset_vis)
-        self.show_status("Готово!", "green")
+        self._reset_vis_job = self.after(1800, reset_vis)
 
     def _cancel_reset_job(self) -> None:
-        if self._reset_vis_job:
-            self.after_cancel(self._reset_vis_job)
+        if self._reset_vis_job is not None:
+            try:
+                self.after_cancel(self._reset_vis_job)
+            except Exception:
+                pass
             self._reset_vis_job = None
 
     # ------------------------------------------------------------------
-    # Информация о сохранении
+    # Блокировка контролов на время проверки/генерации и закрытие окна
     # ------------------------------------------------------------------
+
+    def _interactive_widgets(self) -> list:
+        kinds = (ctk.CTkButton, ctk.CTkOptionMenu, ctk.CTkSegmentedButton, ctk.CTkCheckBox, ctk.CTkSwitch)
+        stack = list(self.gen_container.winfo_children())
+        found = []
+        while stack:
+            w = stack.pop()
+            if isinstance(w, kinds):
+                found.append(w)
+            else:
+                stack.extend(w.winfo_children())
+        return found
+
+    def _set_busy(self, busy: bool) -> None:
+        self._busy = busy
+        self.mode_switch.configure(state="disabled" if busy else "normal")
+        if busy:
+            self._locked_states = {}
+            for w in self._interactive_widgets():
+                st = w._state if isinstance(w, ctk.CTkSegmentedButton) else w.cget("state")
+                self._locked_states[w] = st
+                w.configure(state="disabled")
+        else:
+            for w, st in self._locked_states.items():
+                if w.winfo_exists():
+                    w.configure(state=st)
+            self._locked_states = {}
+            # Пересинхронизируем зависящие от режима меню
+            self._apply_split_folders_ui()
 
     def update_save_info(self, *_) -> None:
         if not hasattr(self, "save_info_label"):
@@ -828,3 +1388,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.save_info_label.configure(text=f"Папка: {self.controller.get_save_folder_name()}")
         name = self.controller.get_output_name()
         self.save_name_label.configure(text=f"Имя: {name or 'не определено'}")
+
+    def _on_close(self) -> None:
+        if self.is_busy() and not messagebox.askyesno(
+            "Идёт обработка",
+            f"{self._task_text or 'Выполняется проверка'}...\n\n"
+            "Закрыть программу? Текущая работа прервётся.",
+            icon="warning",
+        ):
+            return
+        self.destroy()
