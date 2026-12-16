@@ -95,16 +95,7 @@ class TemplateRow(ctk.CTkFrame):
         self.del_btn.pack(side="right", padx=(6, 8), pady=5)
 
         if self.is_excel:
-            self.packet_widget = ctk.CTkLabel(
-                self,
-                text="Excel (без папок)",
-                font=("Arial", 11),
-                text_color=("gray45", "gray62"),
-                fg_color=("gray78", "gray17"),
-                corner_radius=5,
-                width=172,
-                height=28,
-            )
+            self.packet_widget = None
         else:
             self.packet_widget = ctk.CTkSegmentedButton(
                 self,
@@ -124,9 +115,11 @@ class TemplateRow(ctk.CTkFrame):
 
     def set_packets_visible(self, visible: bool) -> None:
         """Прячет или возвращает кнопки 1/2/3/УК без потери выбранного значения."""
+        if self.packet_widget is None:
+            return
         if visible:
             self.packet_widget.pack(side="right", pady=5)
-            if not self.is_excel and self._selected_packet:
+            if self._selected_packet:
                 self.packet_widget.set(self._selected_packet)
         else:
             self.packet_widget.pack_forget()
@@ -433,6 +426,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             switch_height=19,
         )
         self.split_switch.pack(side="right")
+        # На macOS Cocoa Tk перерисовка новых виджетов внутри <Button-1> блокируется до <ButtonRelease-1>
+        for sub in (self.split_switch, getattr(self.split_switch, "_canvas", None), getattr(self.split_switch, "_text_label", None)):
+            if sub is not None:
+                sub.bind("<ButtonRelease-1>", lambda _e: self.after(10, self._flush_layout_redraw), add="+")
 
         # Панель выбора шаблона (1А): [Выбрать сохранённый... v] [+] ... [📁 Открыть папку шаблонов]
         bar = ctk.CTkFrame(self.tpl_card, fg_color="transparent")
@@ -492,45 +489,28 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
 
     def _build_action_area(self, parent) -> None:
-        """Нижняя зона фиксированной высоты, чтобы окно не прыгало при переключении тумблера."""
-        self.action_box = ctk.CTkFrame(parent, fg_color="transparent", height=76)
+        """Нижняя зона кнопок: главная зелёная кнопка всегда остаётся на экране (меняет ширину и подпись)."""
+        self.action_box = ctk.CTkFrame(parent, fg_color="transparent")
         self.action_box.pack(fill="x", padx=20, pady=(10, 0))
-        self.action_box.pack_propagate(False)
+        self.action_box.columnconfigure((0, 1), weight=1, uniform="act")
 
-        # Режим «Раскладывать по папкам» = ВКЛ -> одна широкая зелёная кнопка «Сформировать...»
-        self.folder_mode_bar = ctk.CTkFrame(self.action_box, fg_color="transparent")
-        self.folder_gen_btn = ctk.CTkButton(
-            self.folder_mode_bar,
+        self.left_col = ctk.CTkFrame(self.action_box, fg_color="transparent")
+        self.left_col.grid(row=0, column=0, columnspan=2, sticky="ew")
+
+        self.gen_btn = ctk.CTkButton(
+            self.left_col,
             text="Сформировать...",
-            height=46,
+            height=45,
             font=("Arial", 14, "bold"),
             text_color=("black", "white"),
             command=self.on_click_generate_folders,
             **GREEN_BTN,
         )
-        self.folder_gen_btn.pack(fill="x", pady=(4, 0))
-
-        # Режим «Раскладывать по папкам» = ВЫКЛ -> две привычные кнопки старого Генератора
-        self.plain_mode_bar = ctk.CTkFrame(self.action_box, fg_color="transparent")
-        self.plain_mode_bar.columnconfigure((0, 1), weight=1)
-
-        left_col = ctk.CTkFrame(self.plain_mode_bar, fg_color="transparent")
-        left_col.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-
-        self.gen_btn = ctk.CTkButton(
-            left_col,
-            text="Сформировать",
-            height=45,
-            font=("Arial", 14, "bold"),
-            text_color=("black", "white"),
-            command=self.on_click_generate_plain,
-            **GREEN_BTN,
-        )
         self.gen_btn.pack(fill="x")
 
         self.save_info_label = ctk.CTkLabel(
-            left_col,
-            text=f"Папка: {self.controller.get_save_folder_name()}",
+            self.left_col,
+            text="",
             font=("Arial", 12),
             text_color="gray",
             height=14,
@@ -538,8 +518,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.save_info_label.pack(fill="x")
 
         self.save_name_label = ctk.CTkLabel(
-            left_col,
-            text="Имя: не определено",
+            self.left_col,
+            text="",
             font=("Arial", 12),
             text_color="gray",
             height=14,
@@ -547,7 +527,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.save_name_label.pack(fill="x")
 
         self.gen_as_btn = ctk.CTkButton(
-            self.plain_mode_bar,
+            self.action_box,
             text="Сформировать как...",
             height=45,
             font=("Arial", 14, "bold"),
@@ -555,7 +535,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             command=self.on_click_generate_plain_as,
             **BLUE_BTN,
         )
-        self.gen_as_btn.grid(row=0, column=1, sticky="new", padx=(6, 0))
 
     def _setup_overlay(self) -> None:
         self.overlay_frame = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
@@ -1121,12 +1100,46 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._refresh_sheet_and_column_menus()
 
         if enabled:
-            self.plain_mode_bar.pack_forget()
-            self.folder_mode_bar.pack(fill="x", expand=True)
+            self.gen_as_btn.grid_remove()
+            self.left_col.grid_configure(row=0, column=0, columnspan=2, padx=0)
+            self.gen_btn.configure(text="Сформировать...", command=self.on_click_generate_folders)
+            self.save_info_label.configure(text="")
+            self.save_name_label.configure(text="")
         else:
-            self.folder_mode_bar.pack_forget()
-            self.plain_mode_bar.pack(fill="x", expand=True)
+            self.left_col.grid_configure(row=0, column=0, columnspan=1, padx=(0, 6))
+            self.gen_as_btn.grid(row=0, column=1, sticky="new", padx=(6, 0))
+            self.gen_btn.configure(text="Сформировать", command=self.on_click_generate_plain)
             self.update_save_info()
+
+        self._flush_layout_redraw()
+        self.after(25, self._flush_layout_redraw)
+
+    def _flush_layout_redraw(self) -> None:
+        """Принудительно обновляет clip-регионы и холсты CustomTkinter на macOS без движения мыши."""
+        if not self.winfo_exists() or getattr(self, "_flushing_redraw", False):
+            return
+        self._flushing_redraw = True
+        try:
+            self.update_idletasks()
+            canvas = getattr(self.tpl_list_frame, "_parent_canvas", None)
+            if canvas is not None:
+                bbox = canvas.bbox("all")
+                if bbox is not None:
+                    canvas.configure(scrollregion=bbox)
+                canvas.xview_moveto(0.0)
+            for row in self.tpl_rows:
+                row._draw()
+                pw = row.packet_widget
+                if pw is not None and pw.winfo_manager():
+                    pw._draw()
+                    for sub_btn in getattr(pw, "_buttons_dict", {}).values():
+                        sub_btn._draw()
+            self.gen_btn._draw()
+            if self.gen_as_btn.winfo_manager():
+                self.gen_as_btn._draw()
+            self.update()
+        finally:
+            self._flushing_redraw = False
 
     # ------------------------------------------------------------------
     # Нажатия кнопок формирования (с мгновенным «⌛ Проверка...»)
@@ -1134,7 +1147,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def on_click_generate_folders(self) -> None:
         """Кнопка «Сформировать...» при включённой раскладке по папкам."""
-        self._start_preflight_then(self.folder_gen_btn, "Сформировать...", self._continue_folders_after_check)
+        self._start_preflight_then(self.gen_btn, "Сформировать...", self._continue_folders_after_check)
 
     def on_click_generate_plain(self) -> None:
         """Зелёная кнопка «Сформировать» в режиме без папок."""
@@ -1205,7 +1218,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return
 
         self._run_generation_worker(
-            active_btn=self.folder_gen_btn,
+            active_btn=self.gen_btn,
             orig_text="Сформировать...",
             task_name="Формирование и раскладка по папкам",
             work_fn=lambda prog, ask_warn: self.controller.execute_folder_pipeline(
@@ -1384,6 +1397,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def update_save_info(self, *_) -> None:
         if not hasattr(self, "save_info_label"):
+            return
+        if self.controller.split_folders:
+            self.save_info_label.configure(text="")
+            self.save_name_label.configure(text="")
             return
         self.save_info_label.configure(text=f"Папка: {self.controller.get_save_folder_name()}")
         name = self.controller.get_output_name()
