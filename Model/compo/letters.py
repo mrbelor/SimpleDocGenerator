@@ -1,11 +1,15 @@
-"""Разбиение PDF на письма и извлечение адресов.
+"""Разбиение документов Word (.docx) и PDF на письма и извлечение адресов.
 
-Два режима:
-1. Основной (файлы из SimpleDocGenerator v2.0+): границы страниц определяются по скрытым
+Поиск писем и проверка адресов выполняются напрямую по .docx без запуска Microsoft Word
+и без предварительной конвертации в PDF. Перевод в PDF и точная нарезка страниц делаются
+только на шаге сборки папок.
+
+Два режима разбора:
+1. Основной (файлы из SimpleDocGenerator v2.0+): границы писем определяются по скрытым
    меткам [[SDG:N]], а адреса берутся напрямую из переменных документа <w:docVars> (sdg_N).
    Поддерживаются письма и реестры УК любой длины (1, 2, 3 и более страниц), а также
    ручное удаление или редактирование страниц в Word.
-2. Резервный (старые или внешние .docx без меток): поиск адресов в тексте PDF.
+2. Резервный (старые или внешние .docx без меток): поиск адресов по тексту страниц.
 
 В обоих режимах проверяется однородность длины писем внутри документа: если отдельные
 письма отличаются по числу страниц от большинства, в отчёт пишется предупреждение (варнинг),
@@ -18,11 +22,15 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 
 from pypdf import PdfReader
 
 from ..docmeta import addresses_from_record, find_page_stamps, read_docvars, strip_stamps
 from .errors import UserError
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
 _START_RE = re.compile(r"(?:\bпо\s+адресу|(?:^|\n)\s*адрес)\s*:", re.I)
 _END_RE = re.compile(
@@ -43,7 +51,7 @@ _ROW = re.compile(r"^\s*\d+\s+\S+\s+(.+?)\s*\n\s*(?:с\s+)?\d\d\.\d\d\.\s?\d{4}"
 @dataclass
 class Letter:
     source: Path            # исходный Word (.docx)
-    pages: list[int]        # номера страниц в PDF, с 0
+    pages: list[int]        # номера страниц (в .docx или PDF), с 0
     addresses: list[str]    # адреса, относящиеся к этому письму
 
 
@@ -57,6 +65,114 @@ def read_pages(pdf: Path) -> list[str]:
         return [p.extract_text() or "" for p in PdfReader(str(pdf)).pages]
     except Exception as e:
         raise UserError(f'Не удалось прочитать PDF "{pdf.name}": {e}') from e
+
+
+def _p_segments(p_el: ET.Element) -> list[str]:
+    """Разбивает параграф Word на текстовые куски по явным разрывам страниц <w:br w:type='page'/>."""
+    segs: list[str] = []
+    buf: list[str] = []
+
+    def walk(node: ET.Element) -> None:
+        for child in node:
+            tag = child.tag
+            if tag == f"{_W_NS}txbxContent":
+                tx = "".join(t.text for t in child.iter(f"{_W_NS}t") if t.text).strip()
+                if tx:
+                    buf.append(f" {tx} ")
+            elif tag == f"{_W_NS}t":
+                if child.text:
+                    buf.append(child.text)
+            elif tag == f"{_W_NS}tab":
+                buf.append(" ")
+            elif tag == f"{_W_NS}br":
+                btype = child.attrib.get(f"{_W_NS}type") or child.attrib.get("type")
+                if btype == "page":
+                    segs.append("".join(buf).strip())
+                    buf.clear()
+                else:
+                    buf.append("\n")
+            else:
+                walk(child)
+
+    walk(p_el)
+    segs.append("".join(buf).strip())
+    return segs
+
+
+def read_docx_pages(docx_path: Path) -> list[str]:
+    """Извлекает логические страницы напрямую из word/document.xml без запуска Word."""
+    try:
+        with zipfile.ZipFile(docx_path) as zf:
+            raw_xml = zf.read("word/document.xml")
+        root = ET.fromstring(raw_xml)
+    except Exception as e:
+        raise UserError(f'Не удалось прочитать файл Word "{docx_path.name}": {e}') from e
+
+    body = root.find(f"{_W_NS}body")
+    if body is None:
+        return [""]
+
+    pages: list[str] = []
+    cur_lines: list[str] = []
+
+    def flush() -> None:
+        pages.append("\n".join(cur_lines))
+        cur_lines.clear()
+
+    def collect_table_lines(tbl_el: ET.Element) -> list[str]:
+        t_lines: list[str] = []
+        for tr in tbl_el.findall(f"{_W_NS}tr"):
+            cells: list[str] = []
+            for tc in tr.findall(f"{_W_NS}tc"):
+                c_lines: list[str] = []
+                for sub in tc:
+                    if sub.tag == f"{_W_NS}p":
+                        for seg in _p_segments(sub):
+                            if seg:
+                                c_lines.append(seg)
+                    elif sub.tag == f"{_W_NS}tbl":
+                        c_lines.extend(collect_table_lines(sub))
+                cells.append("\n".join(c_lines))
+            t_lines.append("  ".join(cells))
+        return t_lines
+
+    def walk_block_container(container: ET.Element) -> None:
+        for child in container:
+            if child.tag == f"{_W_NS}p":
+                ppr = child.find(f"{_W_NS}pPr")
+                if ppr is not None and cur_lines:
+                    pbb = ppr.find(f"{_W_NS}pageBreakBefore")
+                    if pbb is not None:
+                        val = pbb.attrib.get(f"{_W_NS}val") or pbb.attrib.get("val") or "true"
+                        if str(val).lower() not in ("0", "false", "off"):
+                            flush()
+
+                for idx, seg in enumerate(_p_segments(child)):
+                    if idx > 0:
+                        flush()
+                    if seg:
+                        cur_lines.append(seg)
+
+                if ppr is not None:
+                    sect = ppr.find(f"{_W_NS}sectPr")
+                    if sect is not None:
+                        st = sect.find(f"{_W_NS}type")
+                        sval = (st.attrib.get(f"{_W_NS}val") or st.attrib.get("val")) if st is not None else "nextPage"
+                        if sval != "continuous":
+                            flush()
+            elif child.tag == f"{_W_NS}tbl":
+                cur_lines.extend(collect_table_lines(child))
+            elif child.tag == f"{_W_NS}sdt":
+                sdt_content = child.find(f"{_W_NS}sdtContent")
+                if sdt_content is not None:
+                    walk_block_container(sdt_content)
+
+    walk_block_container(body)
+    if cur_lines or not pages:
+        flush()
+    while len(pages) > 1 and not pages[-1].strip():
+        pages.pop()
+    return pages
 
 
 def _extract_single_address_from_text(text: str) -> str | None:
@@ -81,7 +197,7 @@ def _extract_uk_addresses_from_texts(page_texts: list[str]) -> list[str]:
 
 
 def split_letters(pages: list[str], source: Path) -> list[Letter]:
-    """Резервный разбор пакетов 1, 2, 3 по тексту PDF."""
+    """Резервный разбор пакетов 1, 2, 3 по тексту страниц."""
     letters: list[Letter] = []
     for i, text in enumerate(pages):
         m = _START_RE.search(text)
@@ -104,7 +220,7 @@ def split_letters(pages: list[str], source: Path) -> list[Letter]:
 
 
 def split_uk(pages: list[str], source: Path) -> list[Letter]:
-    """Резервный разбор пакета УК по тексту PDF (для старых файлов без меток)."""
+    """Резервный разбор пакета УК по тексту страниц (для старых файлов без меток)."""
     if len(pages) % UK_PAGES:
         raise UserError(
             f'Файл УК "{source.name}": {len(pages)} стр., а должно делиться на {UK_PAGES} '
@@ -234,16 +350,14 @@ def check_page_anomalies(letters: list[Letter], source: Path) -> str | None:
     )
 
 
-def find_letters(
-    pdf: Path,
+def _parse_pages(
+    raw_pages: list[str],
     source: Path,
     packet: str,
-    table_column: str = "Адрес",
+    table_column: str,
+    missing_stamps_where: str,
 ) -> tuple[list[Letter], list[str]]:
-    """Возвращает (список_писем, список_предупреждений)."""
-    raw_pages = read_pages(pdf)
     warnings: list[str] = []
-
     meta, records, meta_warn = read_docvars(source)
     if meta_warn:
         warnings.append(f'Файл "{source.name}": {meta_warn}')
@@ -259,7 +373,7 @@ def find_letters(
     else:
         if records and not has_stamps:
             warnings.append(
-                f'Файл "{source.name}": скрытые метки страниц не найдены в PDF, '
+                f'Файл "{source.name}": скрытые метки страниц не найдены в {missing_stamps_where}, '
                 "включён резервный поиск по тексту."
             )
         clean_pages = [strip_stamps(p) for p in raw_pages]
@@ -270,3 +384,24 @@ def find_letters(
         warnings.append(anomaly)
 
     return letters, warnings
+
+
+def find_letters_docx(
+    source: Path,
+    packet: str,
+    table_column: str = "Адрес",
+) -> tuple[list[Letter], list[str]]:
+    """Ищет письма и проверяет адреса напрямую в .docx (до любой конвертации в PDF)."""
+    raw_pages = read_docx_pages(source)
+    return _parse_pages(raw_pages, source, packet, table_column, missing_stamps_where="документе")
+
+
+def find_letters(
+    pdf: Path,
+    source: Path,
+    packet: str,
+    table_column: str = "Адрес",
+) -> tuple[list[Letter], list[str]]:
+    """Ищет письма и точные номера страниц в готовом PDF (на шаге сборки папок)."""
+    raw_pages = read_pages(pdf)
+    return _parse_pages(raw_pages, source, packet, table_column, missing_stamps_where="PDF")

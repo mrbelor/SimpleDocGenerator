@@ -17,6 +17,7 @@ from Model.compo import (
     UserError,
     build,
     check,
+    check_folder_names,
     existing_folders,
     remove_dir,
 )
@@ -53,6 +54,7 @@ class CompoController:
         self.output: Path | None = None
         self.report: Report | None = None
         self.table_error: str | None = None
+        self.trim_3rd_comma: bool = False         # при запуске выключено
         self.busy = False
 
     # -- главная таблица ------------------------------------------------------
@@ -89,20 +91,35 @@ class CompoController:
         self.sheet, self.column, self.rows, self.table_error = sheet, None, [], None
         self.view.table.set_columns(self.table.columns(sheet))
 
-    @_idle
-    def select_column(self, column: str) -> None:
-        """Адреса читаются сразу: дубли видны до любой работы с Word."""
-        self._reset_check()
+    def _load_selected_column(self) -> None:
+        if not self.table or not self.sheet or not self.column:
+            return
         self.table_error = None
-        self.column = column
         try:
-            self.rows = self.table.addresses(self.sheet, column)
+            rows = self.table.addresses(self.sheet, self.column)
+            check_folder_names(rows, trim_3rd_comma=self.trim_3rd_comma)
+            self.rows = rows
         except UserError as e:
             self.rows = []
             self.table_error = str(e)
             self.view.set_status(self.table_error, "red")
             return
         self.view.set_status(f"Адресов в таблице: {len(self.rows)}", "gray")
+
+    @_idle
+    def select_column(self, column: str) -> None:
+        """Адреса и имена папок проверяются сразу до любой работы с Word."""
+        self._reset_check()
+        self.column = column
+        self._load_selected_column()
+
+    @_idle
+    def set_trim_3rd_comma(self, value: bool) -> None:
+        """Переключает обрезку имени папки по 3-ей запятой и перепроверяет коллизии."""
+        self._reset_check()
+        self.trim_3rd_comma = bool(value)
+        if self.table and self.sheet and self.column:
+            self._load_selected_column()
 
     # -- файлы Word (.docx) ---------------------------------------------------
 
@@ -207,6 +224,7 @@ class CompoController:
             sources=sources,
             column=self.column,
             config_path=str(self.config.address_config_file),
+            trim_3rd_comma=self.trim_3rd_comma,
         )
 
     @_idle
@@ -271,15 +289,19 @@ class CompoController:
         if existing and not self.view.ask_overwrite(existing):
             self.view.set_status("Сборка отменена: папки не тронуты.", "gray")
             return
+        prev_warns = set(report.warnings)
 
         def done(count: int) -> None:
             self.report = None
             self.view.allow_build(False)
             lost = f", в папке {LOST_DIR}: {len(report.lost)}" if report.lost else ""
-            self.view.set_status(
-                f"Готово: папок адресов {len(self.rows)}, PDF {count}{lost}. Папка: {self.output}",
-                "green",
-            )
+            head = f"Готово: папок адресов {len(self.rows)}, PDF {count}{lost}. Папка: {self.output}"
+            new_warns = [w for w in report.warnings if w not in prev_warns]
+            if new_warns:
+                msg = "\n".join([head, f"Предупреждения ({len(new_warns)}):"] + new_warns)
+                self.view.set_status(msg, "orange")
+            else:
+                self.view.set_status(head, "green")
 
         self._run(lambda: build(job, report, self._progress, overwrite=bool(existing)), done)
 

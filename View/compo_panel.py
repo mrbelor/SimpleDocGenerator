@@ -23,9 +23,20 @@ COLORS = {
 
 
 class TablePanel(ctk.CTkFrame):
-    """Главная таблица: файл, лист, столбец с адресом."""
+    """Главная таблица: файл, лист, столбец с адресом и опция обрезки по 3-ей запятой."""
 
-    def __init__(self, parent, icon_folder, icon_trash, on_pick, on_clear, on_sheet, on_column, **kw):
+    def __init__(
+        self,
+        parent,
+        icon_folder,
+        icon_trash,
+        on_pick,
+        on_clear,
+        on_sheet,
+        on_column,
+        on_trim,
+        **kw,
+    ):
         super().__init__(parent, **kw)
         ctk.CTkLabel(self, text="ГЛАВНАЯ ТАБЛИЦА (EXCEL)", font=("Arial", 13, "bold")).pack(
             anchor="w", padx=12, pady=(10, 4)
@@ -43,7 +54,7 @@ class TablePanel(ctk.CTkFrame):
         ).pack(side="left")
 
         dr = ctk.CTkFrame(self, fg_color="transparent")
-        dr.pack(fill="x", padx=12, pady=(4, 10))
+        dr.pack(fill="x", padx=12, pady=(4, 2))
         ctk.CTkLabel(dr, text="Лист:", font=("Arial", 11)).pack(side="left", padx=(0, 4))
         self.sheet_var = ctk.StringVar(value=PH_SHEET)
         self.sheet_menu = ctk.CTkOptionMenu(
@@ -58,6 +69,28 @@ class TablePanel(ctk.CTkFrame):
             dynamic_resizing=False, command=on_column,
         )
         self.col_menu.pack(side="left")
+
+        tr = ctk.CTkFrame(self, fg_color="transparent")
+        tr.pack(fill="x", padx=12, pady=(1, 7))
+        self.trim_var = ctk.BooleanVar(value=False)
+        self.trim_cb = ctk.CTkCheckBox(
+            tr,
+            text="очищать адрес после 3-ей запятой",
+            variable=self.trim_var,
+            command=lambda: on_trim(bool(self.trim_var.get())),
+            font=("Arial", 10),
+            text_color=("gray52", "gray50"),
+            checkbox_width=13,
+            checkbox_height=13,
+            corner_radius=3,
+            border_width=1,
+            border_color=("gray65", "gray42"),
+            fg_color=("gray60", "gray36"),
+            hover_color=("gray52", "gray44"),
+            checkmark_color=("white", "gray82"),
+        )
+        self.trim_cb.pack(side="left")
+
         self.show_empty()
 
     def show_empty(self) -> None:
@@ -129,6 +162,7 @@ class CompoFrame(ctk.CTkFrame):
             on_clear=c("clear_table"),
             on_sheet=c("select_sheet"),
             on_column=c("select_column"),
+            on_trim=c("set_trim_3rd_comma"),
             border_width=1,
             corner_radius=8,
         )
@@ -296,7 +330,7 @@ class CompoFrame(ctk.CTkFrame):
             self.progress.pack_forget()
 
     def _controls(self) -> list:
-        kinds = (ctk.CTkButton, ctk.CTkOptionMenu, ctk.CTkSegmentedButton)
+        kinds = (ctk.CTkButton, ctk.CTkOptionMenu, ctk.CTkSegmentedButton, ctk.CTkCheckBox)
         stack, found = list(self.winfo_children()), []
         while stack:
             w = stack.pop()
