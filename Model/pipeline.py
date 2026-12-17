@@ -431,6 +431,11 @@ def _write_bytes_atomic(data: bytes, dst: Path) -> None:
 def _group_pdf_pages_by_stamp(raw_pages: list[str], doc_name: str) -> list[tuple[int, list[int]]]:
     """Группирует страницы готового PDF по фоновым штампам [[SDG:N]]."""
     page_stamps = find_page_stamps(raw_pages)
+    if raw_pages and not any(page_stamps):
+        raise UserError(
+            f'В PDF "{doc_name}" Word не сохранил служебные метки начала писем. '
+            "Невозможно безопасно разложить страницы по адресам."
+        )
     groups: list[tuple[int, list[int]]] = []
 
     for i, stamps in enumerate(page_stamps):

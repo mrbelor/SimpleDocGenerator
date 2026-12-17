@@ -499,7 +499,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.gen_btn = ctk.CTkButton(
             self.left_col,
-            text="Сформировать...",
+            text="Сформировать как...",
             height=45,
             font=("Arial", 14, "bold"),
             text_color=("black", "white"),
@@ -1102,7 +1102,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if enabled:
             self.gen_as_btn.grid_remove()
             self.left_col.grid_configure(row=0, column=0, columnspan=2, padx=0)
-            self.gen_btn.configure(text="Сформировать...", command=self.on_click_generate_folders)
+            self.gen_btn.configure(text="Сформировать как...", command=self.on_click_generate_folders)
             self.save_info_label.configure(text="")
             self.save_name_label.configure(text="")
         else:
@@ -1142,12 +1142,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self._flushing_redraw = False
 
     # ------------------------------------------------------------------
-    # Нажатия кнопок формирования (с мгновенным «⌛ Проверка...»)
+    # Нажатия кнопок формирования (с мгновенным индикатором проверки)
     # ------------------------------------------------------------------
 
     def on_click_generate_folders(self) -> None:
-        """Кнопка «Сформировать...» при включённой раскладке по папкам."""
-        self._start_preflight_then(self.gen_btn, "Сформировать...", self._continue_folders_after_check)
+        """Кнопка «Сформировать как...» при включённой раскладке по папкам."""
+        self._start_preflight_then(self.gen_btn, "Сформировать как...", self._continue_folders_after_check)
 
     def on_click_generate_plain(self) -> None:
         """Зелёная кнопка «Сформировать» в режиме без папок."""
@@ -1165,7 +1165,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # Мгновенная визуальная реакция интерфейса на клик
         self._set_busy(True)
-        clicked_btn.configure(text="⌛ Проверка...", image=None)
+        clicked_btn.configure(text=" Проверка...", image=self.icon_loading, compound="left")
         self.show_status("Проверка данных и шаблонов...", "gray")
         self.update_idletasks()
 
@@ -1219,7 +1219,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self._run_generation_worker(
             active_btn=self.gen_btn,
-            orig_text="Сформировать...",
+            orig_text="Сформировать как...",
             task_name="Формирование и раскладка по папкам",
             work_fn=lambda prog, ask_warn: self.controller.execute_folder_pipeline(
                 check_res, output_dir, progress=prog, confirm_warnings=ask_warn

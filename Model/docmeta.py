@@ -9,6 +9,7 @@
    к первому абзацу каждого письма крепится заблокированный фоновый блок <wp:anchor>
    с обтеканием wrapNone в верхнем поле листа (2 мм от края) и белым текстом 1 пт [[SDG:N]].
    В потоке текста он занимает 0 пт, пустых листов не создаёт и через Ctrl+A не выделяется.
+   Word 2007 получает ту же метку через VML в mc:Fallback, Word 2010+ через DrawingML.
 """
 
 from __future__ import annotations
@@ -116,13 +117,19 @@ def _next_docpr_id(doc) -> int:
 
 
 def _anchor_run_xml(doc_id: int, index: int, in_cell: bool) -> str:
+    """Одна метка: DrawingML для Word 2010+, резервный VML для Word 2007."""
     layout_cell = "1" if in_cell else "0"
     return (
         '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
         ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
         ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
-        ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+        ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+        ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+        ' xmlns:v="urn:schemas-microsoft-com:vml"'
+        ' xmlns:o="urn:schemas-microsoft-com:office:office"'
+        ' xmlns:w10="urn:schemas-microsoft-com:office:word">'
         "<w:rPr><w:noProof/></w:rPr>"
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
         "<w:drawing>"
         f'<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1"'
         f' behindDoc="1" locked="1" layoutInCell="{layout_cell}" allowOverlap="1">'
@@ -162,6 +169,32 @@ def _anchor_run_xml(doc_id: int, index: int, in_cell: bool) -> str:
         "</a:graphic>"
         "</wp:anchor>"
         "</w:drawing>"
+        "</mc:Choice><mc:Fallback>"
+        "<w:pict>"
+        '<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202"'
+        ' path="m,l,21600r21600,l21600,xe">'
+        '<v:stroke joinstyle="miter"/>'
+        '<v:path gradientshapeok="t" o:connecttype="rect"/>'
+        "</v:shapetype>"
+        f'<v:shape id="sdg_stamp_{index}" type="#_x0000_t202"'
+        ' style="position:absolute;margin-left:28.34646pt;margin-top:5.66929pt;'
+        'width:283.46457pt;height:5.66929pt;z-index:-251658240;'
+        'mso-position-horizontal-relative:page;mso-position-vertical-relative:page;'
+        'mso-wrap-style:none;v-text-anchor:top"'
+        f' o:allowincell="{"t" if in_cell else "f"}" o:allowoverlap="t" filled="f" stroked="f">'
+        '<v:textbox inset="0,0,0,0">'
+        "<w:txbxContent><w:p>"
+        '<w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr>'
+        "<w:r>"
+        '<w:rPr><w:noProof/><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>'
+        '<w:color w:val="FFFFFF"/><w:sz w:val="2"/><w:szCs w:val="2"/></w:rPr>'
+        f"<w:t>[[SDG:{index}]]</w:t>"
+        "</w:r></w:p></w:txbxContent>"
+        "</v:textbox>"
+        '<w10:wrap type="none" anchorx="page" anchory="page"/>'
+        '<o:lock v:ext="edit" position="t"/>'
+        "</v:shape></w:pict>"
+        "</mc:Fallback></mc:AlternateContent>"
         "</w:r>"
     )
 
