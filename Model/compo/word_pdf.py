@@ -9,6 +9,7 @@ Windows: COM (pywin32). macOS: AppleScript. Дальше обе ОС работ�
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -46,6 +47,7 @@ def _convert_windows(docs, out_dir, progress):
 
     pythoncom.CoInitialize()          # COM в фоновом потоке
     word = None
+    original_print_drawings = None
     result = {}
     try:
         try:
@@ -55,6 +57,28 @@ def _convert_windows(docs, out_dir, progress):
             raise UserError("Не удалось запустить Microsoft Word. Проверьте, что Word установлен.") from e
         word.Visible = False
         word.DisplayAlerts = 0
+        # Параметры, влияющие на сохранение текстовых блоков в PDF.
+        # Сбой чтения диагностических данных не мешает самому экспорту.
+        export_info = {}
+        for name, read in (
+            ("word_version", lambda: str(word.Version)),
+            ("word_build", lambda: str(word.Build)),
+            ("print_drawing_objects", lambda: bool(word.Options.PrintDrawingObjects)),
+            ("print_hidden_text", lambda: bool(word.Options.PrintHiddenText)),
+        ):
+            try:
+                export_info[name] = read()
+            except Exception:
+                export_info[name] = None
+        try:
+            (out_dir / "word-export.json").write_text(
+                json.dumps(export_info, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError:
+            pass
+        # Метки являются текстовыми блоками. Эта настройка Word отключает их экспорт.
+        original_print_drawings = word.Options.PrintDrawingObjects
+        word.Options.PrintDrawingObjects = True
         for i, doc in enumerate(docs):
             progress(i, doc.name)
             pdf = out_dir / _pdf_name(i, doc)
@@ -70,9 +94,15 @@ def _convert_windows(docs, out_dir, progress):
                     d.Close(WD_DO_NOT_SAVE)
             result[doc] = pdf
     finally:
-        if word is not None:
-            word.Quit()
-        pythoncom.CoUninitialize()
+        try:
+            if word is not None:
+                try:
+                    if original_print_drawings is not None:
+                        word.Options.PrintDrawingObjects = original_print_drawings
+                finally:
+                    word.Quit()
+        finally:
+            pythoncom.CoUninitialize()
     return result
 
 

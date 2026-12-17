@@ -246,6 +246,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         # Основной раздел «Генератор»
         self.gen_container = ctk.CTkFrame(self, fg_color="transparent")
         self.gen_container.pack(fill="both", expand=True)
+        self.gen_container.columnconfigure(0, weight=1)
+        self.gen_container.rowconfigure(1, weight=1)
 
         self._build_data_card(self.gen_container)
         self._build_templates_card(self.gen_container)
@@ -255,7 +257,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.status_label = ctk.CTkLabel(
             self.gen_container, text="", font=("Arial", 12), wraplength=610
         )
-        self.status_label.pack(pady=(0, 8))
+        self.status_label.grid(row=3, column=0, sticky="ew", pady=(0, 8))
 
         # Плейсхолдер раздела «Таблица с почты» (реализуется в Глобальном обновлении 2)
         self.post_container = self._build_post_placeholder()
@@ -318,7 +320,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def _build_data_card(self, parent) -> None:
         self.data_card = ctk.CTkFrame(parent, border_width=1, corner_radius=8)
-        self.data_card.pack(fill="x", padx=20, pady=(10, 0))
+        self.data_card.grid(row=0, column=0, sticky="ew", padx=20, pady=(10, 0))
 
         ctk.CTkLabel(
             self.data_card, text="ДАННЫЕ (EXCEL / CSV)", font=("Arial", 13, "bold")
@@ -408,7 +410,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def _build_templates_card(self, parent) -> None:
         self.tpl_card = ctk.CTkFrame(parent, border_width=1, corner_radius=8)
-        self.tpl_card.pack(fill="both", expand=True, padx=20, pady=(10, 0))
+        self.tpl_card.grid(row=1, column=0, sticky="nsew", padx=20, pady=(10, 0))
 
         # Верхняя строка шапки (3В): ШАБЛОНЫ слева, тумблер «Раскладывать по папкам» справа
         th = ctk.CTkFrame(self.tpl_card, fg_color="transparent")
@@ -491,7 +493,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _build_action_area(self, parent) -> None:
         """Нижняя зона кнопок: главная зелёная кнопка всегда остаётся на экране (меняет ширину и подпись)."""
         self.action_box = ctk.CTkFrame(parent, fg_color="transparent")
-        self.action_box.pack(fill="x", padx=20, pady=(10, 0))
+        self.action_box.grid(row=2, column=0, sticky="ew", padx=20, pady=(10, 0))
         self.action_box.columnconfigure((0, 1), weight=1, uniform="act")
 
         self.left_col = ctk.CTkFrame(self.action_box, fg_color="transparent")

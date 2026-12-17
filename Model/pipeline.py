@@ -481,6 +481,7 @@ def run_folder_pipeline(
     tmp_word.mkdir(parents=True, exist_ok=True)
     tmp_pdf.mkdir(parents=True, exist_ok=True)
 
+    preserve_tmp = False
     t_count = len(templates)
     total_units = max(1, t_count * 100 + len(table_rows))
 
@@ -604,5 +605,20 @@ def run_folder_pipeline(
             sliced_pdfs_count=sliced_total,
             output_dir=output_dir,
         )
+    except Exception as error:
+        # Сохраняем именно файлы сбойного запуска, не затрагивая чистовой результат.
+        diagnostic_dir = tmp
+        try:
+            output_dir.mkdir(parents=True, exist_ok=True)
+            diagnostic_dir = Path(tempfile.mkdtemp(prefix="Диагностика_", dir=output_dir))
+            shutil.copytree(tmp, diagnostic_dir, dirs_exist_ok=True)
+        except OSError:
+            # Если папка результата недоступна, оставляем исходные временные файлы.
+            diagnostic_dir = tmp
+            preserve_tmp = True
+        raise UserError(
+            f"{error}\n\nФайлы сбойного запуска сохранены:\n{diagnostic_dir}"
+        ) from error
     finally:
-        remove_dir(tmp)
+        if not preserve_tmp:
+            remove_dir(tmp)

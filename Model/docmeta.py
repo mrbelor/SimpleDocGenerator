@@ -30,7 +30,8 @@ ROW_PREFIX = "sdg_"
 # Символы, запрещённые стандартом XML 1.0 (иначе Word покажет окно о повреждении файла).
 _ILLEGAL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _TAG_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
-_STAMP_RE = re.compile(r"\[\[\s*SDG\s*:\s*(\d+)\s*\]\]")
+# PDF-экспорт Word на Windows вставляет пробелы между буквами и цифрами метки.
+_STAMP_RE = re.compile(r"\[\s*\[\s*S\s*D\s*G\s*:\s*([0-9](?:\s*[0-9])*)\s*\]\s*\]")
 
 # По схеме ECMA-376 (CT_Settings) элемент <w:docVars> обязан стоять строго до <w:rsids>
 # и следующих за ним служебных блоков settings.xml.
@@ -344,7 +345,7 @@ def find_page_stamps(pages_text: list[str]) -> list[list[int]]:
     for text in pages_text:
         seen: list[int] = []
         for m in _STAMP_RE.finditer(text):
-            idx = int(m.group(1))
+            idx = int(re.sub(r"\s+", "", m.group(1)))
             if idx not in seen:
                 seen.append(idx)
         result.append(seen)
