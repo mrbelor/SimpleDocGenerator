@@ -81,6 +81,7 @@ def prepare_data_and_addresses(
     split_folders: bool,
     address_column: str | None,
     trim_3rd_comma: bool,
+    trim_novosibirsk: bool = False,
 ) -> tuple[list[dict], list[TableRow]]:
     """Готовит записи данных и (если включена раскладка по папкам) валидирует столбец адресов."""
     if source is None:
@@ -115,7 +116,7 @@ def prepare_data_and_addresses(
             table_rows.append(TableRow(excel_row, addr))
 
         check_duplicates(table_rows)
-        check_folder_names(table_rows, trim_3rd_comma=trim_3rd_comma)
+        check_folder_names(table_rows, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
         data = transform_time([rec for _, rec in filtered])
         return data, table_rows
 
@@ -306,6 +307,7 @@ def preflight_check(
     address_column: str | None,
     trim_3rd_comma: bool,
     config_path: str | None,
+    trim_novosibirsk: bool = False,
 ) -> CheckResult:
     """Мгновенная предпроверка перед выбором папки и запуском генерации."""
     res = CheckResult()
@@ -339,6 +341,7 @@ def preflight_check(
             split_folders=split_folders,
             address_column=address_column,
             trim_3rd_comma=trim_3rd_comma,
+            trim_novosibirsk=trim_novosibirsk,
         )
         res.data = data
         res.table_rows = table_rows
@@ -390,6 +393,7 @@ def existing_folder_targets(
     table_rows: list[TableRow],
     templates: list[TemplateSpec],
     trim_3rd_comma: bool,
+    trim_novosibirsk: bool = False,
 ) -> list[Path]:
     """Список уже существующих файлов Итог/{Word,PDF} и папок Отчет/<адрес> внутри output_dir."""
     found: list[Path] = []
@@ -406,7 +410,7 @@ def existing_folder_targets(
             found.append(p)
 
     for row in table_rows:
-        fdir = report_dir / folder_name(row.address, trim_3rd_comma=trim_3rd_comma)
+        fdir = report_dir / folder_name(row.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
         if fdir.exists():
             found.append(fdir)
 
@@ -470,6 +474,7 @@ def run_folder_pipeline(
     config_path: str | None,
     progress=lambda done, total, text: None,
     confirm_warnings=None,
+    trim_novosibirsk: bool = False,
 ) -> FolderBuildResult | None:
     """За один проход генерирует Word, переводит в PDF и раскладывает нарезанные PDF по папкам адресов.
 
@@ -555,7 +560,7 @@ def run_folder_pipeline(
         report_root.mkdir(parents=True, exist_ok=True)
 
         folder_names_by_idx: list[str] = [
-            folder_name(r.address, trim_3rd_comma=trim_3rd_comma) for r in table_rows
+            folder_name(r.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk) for r in table_rows
         ]
         # Очищаем старые папки адресов только теперь, когда все Word и PDF успешно собраны
         for fname in folder_names_by_idx:

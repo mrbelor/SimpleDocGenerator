@@ -357,7 +357,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.clear_data_btn.pack(side="left")
 
         dr = ctk.CTkFrame(self.data_card, fg_color="transparent")
-        dr.pack(fill="x", padx=12, pady=(4, 2))
+        dr.pack(fill="x", padx=12, pady=(4, 8))
         ctk.CTkLabel(dr, text="Лист:", font=("Arial", 11)).pack(side="left", padx=(0, 4))
         self.sheet_var = ctk.StringVar(value=PH_SHEET)
         self.sheet_menu = ctk.CTkOptionMenu(
@@ -387,26 +387,6 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.col_menu.pack(side="left")
 
-        tr = ctk.CTkFrame(self.data_card, fg_color="transparent")
-        tr.pack(fill="x", padx=12, pady=(2, 8))
-        self.trim_var = ctk.BooleanVar(value=False)
-        self.trim_cb = ctk.CTkCheckBox(
-            tr,
-            text="очищать адрес после 3-ей запятой",
-            variable=self.trim_var,
-            command=self.on_trim_toggle,
-            font=("Arial", 10),
-            text_color=("gray52", "gray50"),
-            checkbox_width=13,
-            checkbox_height=13,
-            corner_radius=3,
-            border_width=1,
-            border_color=("gray65", "gray42"),
-            fg_color=("gray60", "gray36"),
-            hover_color=("gray52", "gray44"),
-            checkmark_color=("white", "gray82"),
-        )
-        self.trim_cb.pack(side="left")
 
     def _build_templates_card(self, parent) -> None:
         self.tpl_card = ctk.CTkFrame(parent, border_width=1, corner_radius=8)
@@ -496,8 +476,47 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.action_box.grid(row=2, column=0, sticky="ew", padx=20, pady=(10, 0))
         self.action_box.columnconfigure((0, 1), weight=1, uniform="act")
 
+        tr = ctk.CTkFrame(self.action_box, fg_color="transparent")
+        tr.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.trim_var = ctk.BooleanVar(value=False)
+        self.trim_cb = ctk.CTkCheckBox(
+            tr,
+            text="в папках: обрезать по 3-й запятой",
+            variable=self.trim_var,
+            command=self.on_trim_toggle,
+            font=("Arial", 10),
+            text_color=("gray52", "gray50"),
+            checkbox_width=13,
+            checkbox_height=13,
+            corner_radius=3,
+            border_width=1,
+            border_color=("gray65", "gray42"),
+            fg_color=("gray60", "gray36"),
+            hover_color=("gray52", "gray44"),
+            checkmark_color=("white", "gray82"),
+        )
+        self.trim_cb.pack(side="left")
+        self.trim_nsk_var = ctk.BooleanVar(value=False)
+        self.trim_nsk_cb = ctk.CTkCheckBox(
+            tr,
+            text="в папках: убрать обл Новосибирская и г Новосибирск",
+            variable=self.trim_nsk_var,
+            command=self.on_trim_nsk_toggle,
+            font=("Arial", 10),
+            text_color=("gray52", "gray50"),
+            checkbox_width=13,
+            checkbox_height=13,
+            corner_radius=3,
+            border_width=1,
+            border_color=("gray65", "gray42"),
+            fg_color=("gray60", "gray36"),
+            hover_color=("gray52", "gray44"),
+            checkmark_color=("white", "gray82"),
+        )
+        self.trim_nsk_cb.pack(side="left", padx=(12, 0))
+
         self.left_col = ctk.CTkFrame(self.action_box, fg_color="transparent")
-        self.left_col.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.left_col.grid(row=1, column=0, columnspan=2, sticky="ew")
 
         self.gen_btn = ctk.CTkButton(
             self.left_col,
@@ -972,6 +991,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         ok, msg = self.controller.select_address_column(column)
         self.show_status(msg, "gray" if ok else "red")
 
+    def on_trim_nsk_toggle(self) -> None:
+        if self.is_busy():
+            return
+        ok, msg = self.controller.set_trim_novosibirsk(bool(self.trim_nsk_var.get()))
+        if msg:
+            self.show_status(msg, "gray" if ok else "red")
+
     def on_trim_toggle(self) -> None:
         if self.is_busy():
             return
@@ -1099,17 +1125,18 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.addr_col_title.configure(text_color=("black", "white") if enabled else "gray50")
         self.trim_cb.configure(state="normal" if enabled else "disabled")
+        self.trim_nsk_cb.configure(state="normal" if enabled else "disabled")
         self._refresh_sheet_and_column_menus()
 
         if enabled:
             self.gen_as_btn.grid_remove()
-            self.left_col.grid_configure(row=0, column=0, columnspan=2, padx=0)
+            self.left_col.grid_configure(row=1, column=0, columnspan=2, padx=0)
             self.gen_btn.configure(text="Сформировать как...", command=self.on_click_generate_folders)
             self.save_info_label.configure(text="")
             self.save_name_label.configure(text="")
         else:
-            self.left_col.grid_configure(row=0, column=0, columnspan=1, padx=(0, 6))
-            self.gen_as_btn.grid(row=0, column=1, sticky="new", padx=(6, 0))
+            self.left_col.grid_configure(row=1, column=0, columnspan=1, padx=(0, 6))
+            self.gen_as_btn.grid(row=1, column=1, sticky="new", padx=(6, 0))
             self.gen_btn.configure(text="Сформировать", command=self.on_click_generate_plain)
             self.update_save_info()
 

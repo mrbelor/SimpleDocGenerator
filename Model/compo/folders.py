@@ -21,12 +21,17 @@ def trim_after_third_comma(address: str) -> str:
     return ",".join(parts[:3]).rstrip()
 
 
-def folder_name(address: str, trim_3rd_comma: bool = False) -> str:
+def folder_name(address: str, trim_3rd_comma: bool = False, trim_novosibirsk: bool = False) -> str:
     """Имя папки для адреса. Единственная замена символов: "/" -> SLASH_REPLACEMENT."""
-    target = trim_after_third_comma(address) if trim_3rd_comma else address
+    target = address
+    if trim_novosibirsk:
+        target = re.sub(r",\s*обл Новосибирская(?=\s*(?:,|$))", "", target)
+        target = re.sub(r",\s*г Новосибирск(?=\s*(?:,|$))", "", target).rstrip()
+    if trim_3rd_comma:
+        target = trim_after_third_comma(target)
     if not target:
         raise UserError(
-            f'Адрес "{address}" стал пустым после очистки по 3-ей запятой. '
+            f'Адрес "{address}" стал пустым после очистки. '
             "Исправьте адрес в таблице или снимите галочку очистки."
         )
     name = target.replace("/", SLASH_REPLACEMENT)
@@ -49,11 +54,11 @@ def folder_name(address: str, trim_3rd_comma: bool = False) -> str:
     return name
 
 
-def check_folder_names(rows: list, trim_3rd_comma: bool = False) -> None:
+def check_folder_names(rows: list, trim_3rd_comma: bool = False, trim_novosibirsk: bool = False) -> None:
     """Проверяет допустимость и уникальность имён папок для всех строк таблицы."""
     seen: dict[str, tuple[str, list[int]]] = {}
     for r in rows:
-        name = folder_name(r.address, trim_3rd_comma=trim_3rd_comma)
+        name = folder_name(r.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
         key = name.casefold()
         if key in seen:
             seen[key][1].append(r.row)
@@ -67,11 +72,11 @@ def check_folder_names(rows: list, trim_3rd_comma: bool = False) -> None:
     ]
     if dups:
         lines = [f'  "{nm}": строки {", ".join(map(str, ns))}' for nm, ns in dups]
-        if trim_3rd_comma:
+        if trim_3rd_comma or trim_novosibirsk:
             raise UserError(
-                f"После очистки адреса после 3-ей запятой совпали имена папок ({len(dups)} шт.):\n"
+                f"После очистки адресов совпали имена папок ({len(dups)} шт.):\n"
                 + "\n".join(lines)
-                + "\nСнимите галочку «очищать адрес после 3-ей запятой» или исправьте адреса в таблице."
+                + "\nСнимите галочки очистки адресов или исправьте адреса в таблице."
             )
         raise UserError(
             f"В таблице совпадают имена папок адресов ({len(dups)} шт.):\n"
@@ -80,7 +85,7 @@ def check_folder_names(rows: list, trim_3rd_comma: bool = False) -> None:
         )
 
 
-def packet_dirs(root: Path, address: str, trim_3rd_comma: bool = False) -> dict[str, Path]:
+def packet_dirs(root: Path, address: str, trim_3rd_comma: bool = False, trim_novosibirsk: bool = False) -> dict[str, Path]:
     """Пути подпапок 1, 2, 3, УК для адреса (без создания)."""
-    base = root / folder_name(address, trim_3rd_comma=trim_3rd_comma)
+    base = root / folder_name(address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
     return {p: base / p for p in PACKETS}

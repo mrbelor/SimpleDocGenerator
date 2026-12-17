@@ -41,6 +41,7 @@ class MainController:
         self.source = None  # Model.Source | None
         self.source_sheet: str | None = None  # None -> «Все листы» (только при split_folders=False)
         self.address_column: str | None = None
+        self.trim_novosibirsk: bool = False
         self.trim_3rd_comma: bool = False     # при запуске всегда выключено
         self.split_folders: bool = True       # тумблер «Раскладывать по папкам» (по умолчанию вкл)
 
@@ -230,6 +231,10 @@ class MainController:
             return self.validate_current_addresses()
         return True, ""
 
+    def set_trim_novosibirsk(self, enabled: bool) -> tuple[bool, str]:
+        self.trim_novosibirsk = bool(enabled)
+        return self.validate_current_addresses()
+
     def validate_current_addresses(self) -> tuple[bool, str]:
         if not self.source or not self.address_column or not self.split_folders:
             return True, ""
@@ -240,6 +245,7 @@ class MainController:
                 split_folders=True,
                 address_column=self.address_column,
                 trim_3rd_comma=self.trim_3rd_comma,
+                trim_novosibirsk=self.trim_novosibirsk,
             )
             return True, f"Адресов в таблице: {len(table_rows)}"
         except UserError as e:
@@ -258,6 +264,7 @@ class MainController:
             split_folders=self.split_folders,
             address_column=self.address_column,
             trim_3rd_comma=self.trim_3rd_comma,
+            trim_novosibirsk=self.trim_novosibirsk,
             config_path=str(self.config.address_config_file),
         )
 
@@ -267,6 +274,7 @@ class MainController:
             table_rows=check_result.table_rows,
             templates=self.get_template_specs(),
             trim_3rd_comma=self.trim_3rd_comma,
+            trim_novosibirsk=self.trim_novosibirsk,
         )
 
     def execute_folder_pipeline(
@@ -282,6 +290,7 @@ class MainController:
             templates=self.get_template_specs(),
             output_dir=output_dir,
             trim_3rd_comma=self.trim_3rd_comma,
+            trim_novosibirsk=self.trim_novosibirsk,
             config_path=str(self.config.address_config_file),
             progress=progress,
             confirm_warnings=confirm_warnings,
