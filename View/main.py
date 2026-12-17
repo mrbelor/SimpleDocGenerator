@@ -72,9 +72,11 @@ class TemplateRow(ctk.CTkFrame):
         icon_trash,
         on_packet,
         on_remove,
+        row_id: str,
         **kw,
     ):
         super().__init__(parent, fg_color=("gray86", "gray22"), corner_radius=6, **kw)
+        self.row_id = row_id
         self.tpl_name = name
         self.is_excel = Path(name).suffix.lower() in (".xls", ".xlsx")
         self._selected_packet: str | None = packet if packet in PACKETS else None
@@ -89,7 +91,7 @@ class TemplateRow(ctk.CTkFrame):
             image=icon_trash,
             width=30,
             height=28,
-            command=lambda: on_remove(self.tpl_name),
+            command=lambda: on_remove(self.row_id),
             **RED_BTN,
         )
         self.del_btn.pack(side="right", padx=(6, 8), pady=5)
@@ -111,7 +113,7 @@ class TemplateRow(ctk.CTkFrame):
 
     def _handle_packet_click(self, value: str) -> None:
         self._selected_packet = value
-        self._on_packet(self.tpl_name, value)
+        self._on_packet(self.row_id, value)
 
     def set_packets_visible(self, visible: bool) -> None:
         """Прячет или возвращает кнопки 1/2/3/УК без потери выбранного значения."""
@@ -357,7 +359,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.clear_data_btn.pack(side="left")
 
         dr = ctk.CTkFrame(self.data_card, fg_color="transparent")
-        dr.pack(fill="x", padx=12, pady=(4, 8))
+        dr.pack(fill="x", padx=12, pady=(4, 2))
         ctk.CTkLabel(dr, text="Лист:", font=("Arial", 11)).pack(side="left", padx=(0, 4))
         self.sheet_var = ctk.StringVar(value=PH_SHEET)
         self.sheet_menu = ctk.CTkOptionMenu(
@@ -386,6 +388,18 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             state="disabled",
         )
         self.col_menu.pack(side="left")
+
+        ar = ctk.CTkFrame(self.data_card, fg_color="transparent")
+        ar.pack(fill="x", padx=12, pady=(4, 8))
+        self.account_title = ctk.CTkLabel(ar, text="Столбец с лицевым счётом:", font=("Arial", 11))
+        self.account_title.pack(side="left", padx=(0, 4))
+        self.account_var = ctk.StringVar(value=PH_COL)
+        self.account_menu = ctk.CTkOptionMenu(
+            ar, variable=self.account_var, values=[PH_COL], width=176,
+            dynamic_resizing=False, text_color=("black", "white"),
+            command=self.on_account_column_change, state="disabled",
+        )
+        self.account_menu.pack(side="left")
 
 
     def _build_templates_card(self, parent) -> None:
@@ -953,6 +967,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.sheet_var.set(PH_SHEET)
             self.col_menu.configure(values=[PH_COL], state="disabled")
             self.col_var.set(PH_COL)
+            self.account_menu.configure(values=[PH_COL], state="disabled")
+            self.account_var.set(PH_COL)
             return
 
         if len(sheets) > 1:
@@ -970,6 +986,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         else:
             self.col_menu.configure(values=cols or [PH_COL], state="disabled")
 
+        self.account_menu.configure(
+            values=cols or [PH_COL], state="normal" if cols and self.controller.split_folders else "disabled"
+        )
+        self.account_var.set(self.controller.account_column or PH_COL)
         cur_col = self.controller.address_column
         self.col_var.set(cur_col if (cur_col and cur_col in cols) else PH_COL)
 
@@ -984,6 +1004,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.show_status(vmsg, "gray" if ok else "red")
         else:
             self.show_status("", "gray")
+
+    def on_account_column_change(self, column: str) -> None:
+        if self.is_busy() or column == PH_COL:
+            return
+        ok, msg = self.controller.select_account_column(column)
+        self.show_status(msg, "gray" if ok else "red")
 
     def on_address_column_change(self, column: str) -> None:
         if self.is_busy() or column == PH_COL:
@@ -1027,7 +1053,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return
         ok, msg = self.controller.add_active_from_saved(choice)
         if ok:
-            self._append_template_row(choice, None)
+            self._append_template_row(choice, None, self.controller.active_templates[-1]["id"])
             self.update_save_info()
             self.show_status("", "gray")
         else:
@@ -1051,7 +1077,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return
         self.refresh_saved_templates_menu()
         if added_new:
-            self._append_template_row(msg, None)
+            self._append_template_row(msg, None, self.controller.active_templates[-1]["id"])
             self.update_save_info()
             self.show_status("", "gray")
         else:
@@ -1068,13 +1094,14 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
 
         self.tpl_hint.pack_forget()
         for item in self.controller.active_templates:
-            self._append_template_row(item["name"], item["packet"])
+            self._append_template_row(item["name"], item["packet"], item["id"])
 
-    def _append_template_row(self, name: str, packet: str | None) -> None:
+    def _append_template_row(self, name: str, packet: str | None, row_id: str) -> None:
         self.tpl_hint.pack_forget()
         row = TemplateRow(
             self.tpl_list_frame,
             name=name,
+            row_id=row_id,
             packet=packet,
             packets_visible=self.controller.split_folders,
             icon_trash=self.icon_trash,
@@ -1084,17 +1111,17 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         row.pack(fill="x", pady=(0, 5), padx=3)
         self.tpl_rows.append(row)
 
-    def _on_row_packet(self, name: str, packet: str) -> None:
+    def _on_row_packet(self, row_id: str, packet: str) -> None:
         if self.is_busy():
             return
-        self.controller.set_template_packet(name, packet)
+        self.controller.set_template_packet(row_id, packet)
 
-    def _on_row_remove(self, name: str) -> None:
+    def _on_row_remove(self, row_id: str) -> None:
         if self.is_busy():
             return
-        self.controller.remove_active_template(name)
+        self.controller.remove_active_template(row_id)
         for r in self.tpl_rows:
-            if r.tpl_name == name:
+            if r.row_id == row_id:
                 r.destroy()
                 self.tpl_rows.remove(r)
                 break
@@ -1124,6 +1151,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             row.set_packets_visible(enabled)
 
         self.addr_col_title.configure(text_color=("black", "white") if enabled else "gray50")
+        self.account_title.configure(text_color=("black", "white") if enabled else "gray50")
         self.trim_cb.configure(state="normal" if enabled else "disabled")
         self.trim_nsk_cb.configure(state="normal" if enabled else "disabled")
         self._refresh_sheet_and_column_menus()

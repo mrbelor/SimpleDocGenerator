@@ -6,6 +6,7 @@ import os
 import sys
 import time
 import traceback
+from uuid import uuid4
 from pathlib import Path
 
 from constants import APP_NAME, PACKETS, SHEET_ALL
@@ -16,6 +17,7 @@ from Model.pipeline import (
     FolderBuildResult,
     TemplateSpec,
     existing_folder_targets,
+    output_stems,
     preflight_check,
     prepare_data_and_addresses,
     run_folder_pipeline,
@@ -41,6 +43,7 @@ class MainController:
         self.source = None  # Model.Source | None
         self.source_sheet: str | None = None  # None -> «Все листы» (только при split_folders=False)
         self.address_column: str | None = None
+        self.account_column: str | None = None
         self.trim_novosibirsk: bool = False
         self.trim_3rd_comma: bool = False     # при запуске всегда выключено
         self.split_folders: bool = True       # тумблер «Раскладывать по папкам» (по умолчанию вкл)
@@ -57,15 +60,13 @@ class MainController:
             return []
         available = set(self.config.get_templates())
         loaded: list[dict] = []
-        seen: set[str] = set()
         for entry in raw:
             if not isinstance(entry, dict):
                 continue
             name = entry.get("name")
             pkt = entry.get("packet")
-            if isinstance(name, str) and name in available and name not in seen:
-                seen.add(name)
-                loaded.append({"name": name, "packet": pkt if pkt in PACKETS else None})
+            if isinstance(name, str) and name in available:
+                loaded.append({"id": uuid4().hex, "name": name, "packet": pkt if pkt in PACKETS else None})
         return loaded
 
     def _save_active_templates(self) -> None:
@@ -92,14 +93,12 @@ class MainController:
         """Добавляет уже сохранённый в templates/ шаблон в текущий список запуска."""
         if not (self.config.templates_dir / name).is_file():
             return False, f'Файл шаблона не найден: "{name}"'
-        if any(it["name"] == name for it in self.active_templates):
-            return False, f'Шаблон "{name}" уже есть в списке'
-        self.active_templates.append({"name": name, "packet": None})
+        self.active_templates.append({"id": uuid4().hex, "name": name, "packet": None})
         self._save_active_templates()
         return True, name
 
     def import_and_add_template(self, path: str) -> tuple[bool, str, bool]:
-        """Копирует файл с диска в templates/ и добавляет в список запуска (если его там ещё нет).
+        """Копирует файл с диска в templates/ и добавляет отдельную строку в список запуска.
 
         Возвращает (успех, имя_или_ошибка, добавлена_новая_строка).
         """
@@ -115,21 +114,19 @@ class MainController:
         if not success or not name:
             return False, f'Не удалось добавить шаблон: "{p.name}"', False
         self.config.config["last_template_folder"] = str(p.parent)
-        already = any(it["name"] == name for it in self.active_templates)
-        if not already:
-            self.active_templates.append({"name": name, "packet": None})
+        self.active_templates.append({"id": uuid4().hex, "name": name, "packet": None})
         self._save_active_templates()
-        return True, name, not already
+        return True, name, True
 
-    def remove_active_template(self, name: str) -> None:
+    def remove_active_template(self, row_id: str) -> None:
         """Убирает строку из текущего запуска, не удаляя сам файл из папки шаблонов."""
-        self.active_templates = [it for it in self.active_templates if it["name"] != name]
+        self.active_templates = [it for it in self.active_templates if it["id"] != row_id]
         self._save_active_templates()
 
-    def set_template_packet(self, name: str, packet: str | None) -> None:
+    def set_template_packet(self, row_id: str, packet: str | None) -> None:
         pkt = packet if packet in PACKETS else None
         for it in self.active_templates:
-            if it["name"] == name:
+            if it["id"] == row_id:
                 it["packet"] = pkt
                 break
         self._save_active_templates()
@@ -190,6 +187,7 @@ class MainController:
             cols = self.get_columns()
             if self.address_column not in cols:
                 self.address_column = None
+            self._sync_account_column(cols)
             self.config.config["last_data_folder"] = os.path.dirname(file_path)
             self.config.save()
             return True, self.get_source_label()
@@ -201,6 +199,7 @@ class MainController:
         self.source = None
         self.source_sheet = None
         self.address_column = None
+        self.account_column = None
 
     def select_sheet(self, choice: str) -> str:
         if choice == SHEET_ALL and not self.split_folders:
@@ -210,6 +209,7 @@ class MainController:
         cols = self.get_columns()
         if self.address_column not in cols:
             self.address_column = None
+        self._sync_account_column(cols)
         return self.get_source_label()
 
     def get_source_label(self) -> str:
@@ -220,6 +220,15 @@ class MainController:
         if sh is None or len(self.get_sheets()) <= 1:
             return f"{self.source.path.name}  ({rows_cnt} строк)"
         return f"{self.source.path.name} -> {sh}  ({rows_cnt} строк)"
+
+    def _sync_account_column(self, columns: list[str]) -> None:
+        if self.account_column not in columns:
+            names = {"лс", "лицевой_счет", "лицевой счет", "лицевой счёт", "лицевой счет абонента"}
+            self.account_column = next((c for c in columns if c.casefold() in names), None)
+
+    def select_account_column(self, column: str) -> tuple[bool, str]:
+        self.account_column = column
+        return self.validate_current_addresses()
 
     def select_address_column(self, column: str | None) -> tuple[bool, str]:
         self.address_column = column
@@ -244,6 +253,7 @@ class MainController:
                 sheet=self.effective_sheet(),
                 split_folders=True,
                 address_column=self.address_column,
+                account_column=self.account_column,
                 trim_3rd_comma=self.trim_3rd_comma,
                 trim_novosibirsk=self.trim_novosibirsk,
             )
@@ -263,6 +273,7 @@ class MainController:
             templates=self.get_template_specs(),
             split_folders=self.split_folders,
             address_column=self.address_column,
+            account_column=self.account_column,
             trim_3rd_comma=self.trim_3rd_comma,
             trim_novosibirsk=self.trim_novosibirsk,
             config_path=str(self.config.address_config_file),
@@ -332,10 +343,11 @@ class MainController:
         total_steps = max(1, len(specs) * max(1, len(check_result.data)))
         row_cnt = max(1, len(check_result.data))
 
+        stems = output_stems(specs)
         for i, tpl in enumerate(specs):
             ext = tpl.path.suffix.lower()
             out_ext = ext if ext in (".xls", ".xlsx") else ".docx"
-            base = f"{src_stem}_{tpl.path.stem}"
+            base = f"{src_stem}_{stems[i]}"
             candidate = target_dir / f"{base}{out_ext}"
             if custom_dir_path is None and candidate.exists():
                 candidate = target_dir / f"{base}_{int(time.time())}{out_ext}"

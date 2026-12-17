@@ -22,7 +22,7 @@ from constants import PACKETS
 from .compo.errors import UserError
 from .compo.folders import check_folder_names, folder_name
 from .compo.letters import Letter, check_page_anomalies, read_pages
-from .compo.table import TableRow, check_duplicates
+from .compo.table import TableRow
 from .compo.word_pdf import convert_all, remove_dir
 from .docmeta import find_page_stamps, strip_stamps
 from .load import Source, transform_time
@@ -82,6 +82,7 @@ def prepare_data_and_addresses(
     address_column: str | None,
     trim_3rd_comma: bool,
     trim_novosibirsk: bool = False,
+    account_column: str | None = None,
 ) -> tuple[list[dict], list[TableRow]]:
     """Готовит записи данных и (если включена раскладка по папкам) валидирует столбец адресов."""
     if source is None:
@@ -105,6 +106,9 @@ def prepare_data_and_addresses(
         if address_column not in cols:
             raise UserError(f'На листе "{active_sheet}" нет столбца "{address_column}".')
 
+        if not account_column or account_column not in cols:
+            raise UserError("Выберите столбец с лицевым счётом.")
+
         table_rows: list[TableRow] = []
         for excel_row, rec in filtered:
             addr = str(rec.get(address_column, "")).strip()
@@ -113,9 +117,11 @@ def prepare_data_and_addresses(
                     f'В столбце "{address_column}" пустой адрес (строка {excel_row}). '
                     "Заполните адрес или удалите строку."
                 )
-            table_rows.append(TableRow(excel_row, addr))
-
-        check_duplicates(table_rows)
+            value = rec.get(account_column, "")
+            account = str(int(value) if isinstance(value, float) and value.is_integer() else value).strip()
+            if not account:
+                raise UserError(f'В столбце "{account_column}" пустой лицевой счёт (строка {excel_row}).')
+            table_rows.append(TableRow(excel_row, addr, account))
         check_folder_names(table_rows, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
         data = transform_time([rec for _, rec in filtered])
         return data, table_rows
@@ -308,6 +314,7 @@ def preflight_check(
     trim_3rd_comma: bool,
     config_path: str | None,
     trim_novosibirsk: bool = False,
+    account_column: str | None = None,
 ) -> CheckResult:
     """Мгновенная предпроверка перед выбором папки и запуском генерации."""
     res = CheckResult()
@@ -342,6 +349,7 @@ def preflight_check(
             address_column=address_column,
             trim_3rd_comma=trim_3rd_comma,
             trim_novosibirsk=trim_novosibirsk,
+            account_column=account_column,
         )
         res.data = data
         res.table_rows = table_rows
@@ -355,15 +363,6 @@ def preflight_check(
             res.errors.append("Не выбран пакет (1, 2, 3 или УК) у шаблонов: " + ", ".join(no_pkt))
             return res
 
-        by_pkt: dict[str, set[str]] = {pk: set() for pk in PACKETS}
-        for tpl in templates:
-            stem_key = tpl.path.stem.casefold()
-            if stem_key in by_pkt[tpl.packet]:
-                res.errors.append(
-                    f'В пакете {tpl.packet} несколько шаблонов с одинаковым именем "{tpl.path.stem}".'
-                )
-                return res
-            by_pkt[tpl.packet].add(stem_key)
 
     data_cols = set(res.data[0].keys()) if res.data else set()
     for tpl in templates:
@@ -388,6 +387,26 @@ def preflight_check(
     return res
 
 
+def output_stems(templates: list[TemplateSpec]) -> list[str]:
+    """Разные имена общих файлов для повторно добавленных шаблонов."""
+    reserved = {tpl.path.stem.casefold() for tpl in templates}
+    used: set[str] = set()
+    result = []
+    for tpl in templates:
+        stem = tpl.path.stem
+        candidate = stem
+        number = 2
+        if candidate.casefold() in used:
+            while True:
+                candidate = f"{stem} ({number})"
+                number += 1
+                if candidate.casefold() not in reserved | used:
+                    break
+        used.add(candidate.casefold())
+        result.append(candidate)
+    return result
+
+
 def existing_folder_targets(
     output_dir: Path,
     table_rows: list[TableRow],
@@ -401,16 +420,16 @@ def existing_folder_targets(
     pdf_dir = output_dir / ITOG_DIR / ITOG_PDF_DIR
     report_dir = output_dir / REPORT_DIR
 
-    for tpl in templates:
-        w = word_dir / f"{tpl.path.stem}.docx"
-        p = pdf_dir / f"{tpl.path.stem}.pdf"
+    for stem in output_stems(templates):
+        w = word_dir / f"{stem}.docx"
+        p = pdf_dir / f"{stem}.pdf"
         if w.exists():
             found.append(w)
         if p.exists():
             found.append(p)
 
     for row in table_rows:
-        fdir = report_dir / folder_name(row.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
+        fdir = report_dir / folder_name(row.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk, account=row.account)
         if fdir.exists():
             found.append(fdir)
 
@@ -480,6 +499,9 @@ def run_folder_pipeline(
 
     Возвращает FolderBuildResult или None, если пользователь остановил сборку на окне предупреждения.
     """
+    if any(not row.account for row in table_rows):
+        raise UserError("Для каждой папки нужен лицевой счёт. Выберите столбец с лицевым счётом.")
+    check_folder_names(table_rows, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
     tmp = Path(tempfile.mkdtemp(prefix="sdg_pipeline_"))
     tmp_word = tmp / "word"
     tmp_pdf = tmp / "pdf"
@@ -560,7 +582,7 @@ def run_folder_pipeline(
         report_root.mkdir(parents=True, exist_ok=True)
 
         folder_names_by_idx: list[str] = [
-            folder_name(r.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk) for r in table_rows
+            folder_name(r.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk, account=r.account) for r in table_rows
         ]
         # Очищаем старые папки адресов только теперь, когда все Word и PDF успешно собраны
         for fname in folder_names_by_idx:
@@ -579,9 +601,10 @@ def run_folder_pipeline(
         slice_base = write_base + len(folder_names_by_idx)
         slice_total_units = slice_base + t_count * 10
 
+        stems = output_stems(templates)
         for idx, (tpl, staged_docx, staged_pdf, letter_map, groups) in enumerate(parsed_pdfs):
             progress(slice_base + idx * 10, slice_total_units, f"Раскладка PDF ({idx + 1}/{t_count}): {tpl.name}")
-            stem = tpl.path.stem
+            stem = stems[idx]
             _copy_atomic(staged_docx, itog_word / f"{stem}.docx")
             _copy_atomic(staged_pdf, itog_pdf / f"{stem}.pdf")
 

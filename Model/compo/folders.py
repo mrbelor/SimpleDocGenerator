@@ -21,7 +21,7 @@ def trim_after_third_comma(address: str) -> str:
     return ",".join(parts[:3]).rstrip()
 
 
-def folder_name(address: str, trim_3rd_comma: bool = False, trim_novosibirsk: bool = False) -> str:
+def folder_name(address: str, trim_3rd_comma: bool = False, trim_novosibirsk: bool = False, account: str = "") -> str:
     """Имя папки для адреса. Единственная замена символов: "/" -> SLASH_REPLACEMENT."""
     target = address
     if trim_novosibirsk:
@@ -34,6 +34,10 @@ def folder_name(address: str, trim_3rd_comma: bool = False, trim_novosibirsk: bo
             f'Адрес "{address}" стал пустым после очистки. '
             "Исправьте адрес в таблице или снимите галочку очистки."
         )
+    if account:
+        if _FORBIDDEN.search(account) or "/" in account or any(ord(c) < 32 for c in account):
+            raise UserError(f'Лицевой счёт "{account}" содержит недопустимые символы для имени папки.')
+        target += f" - {account}"
     name = target.replace("/", SLASH_REPLACEMENT)
     bad = sorted(set(_FORBIDDEN.findall(name)))
     if bad:
@@ -58,7 +62,7 @@ def check_folder_names(rows: list, trim_3rd_comma: bool = False, trim_novosibirs
     """Проверяет допустимость и уникальность имён папок для всех строк таблицы."""
     seen: dict[str, tuple[str, list[int]]] = {}
     for r in rows:
-        name = folder_name(r.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
+        name = folder_name(r.address, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk, account=r.account)
         key = name.casefold()
         if key in seen:
             seen[key][1].append(r.row)

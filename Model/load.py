@@ -92,7 +92,7 @@ def _read_excel(book, sheet):
 
 
 def _read_csv(path):
-    return _clean_names(pd.read_csv(path, sep=None, engine="python"))
+    return _clean_names(pd.read_csv(path, sep=None, engine="python", dtype=str))
 
 
 @dataclass(frozen=True)

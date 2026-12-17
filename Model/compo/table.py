@@ -14,6 +14,7 @@ from .errors import UserError
 class TableRow:
     row: int       # номер строки в Excel, как видит пользователь (шапка = 1)
     address: str   # значение ключевого столбца, без пробелов по краям
+    account: str = ""
 
 
 class Table:

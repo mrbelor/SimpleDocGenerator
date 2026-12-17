@@ -148,7 +148,9 @@ class ConfigManager:
         if not path.exists():
             return False, None
         if path.suffix.lower() in (".xlsx", ".docx", ".xls"):
-            shutil.copy(path, self.templates_dir / path.name)
+            target = self.templates_dir / path.name
+            if path.resolve() != target.resolve():
+                shutil.copy(path, target)
             return True, path.name
         return False, None
 
