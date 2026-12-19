@@ -16,6 +16,7 @@ from tkinter import filedialog as fd, messagebox
 from tkinterdnd2 import DND_FILES, REFUSE_DROP, TkinterDnD
 
 from Controller.main_controller import MainController
+from .post_panel import PostPanel
 from constants import (
     MODE_GEN,
     MODE_POST,
@@ -27,6 +28,7 @@ from constants import (
 _DATA_EXTENSIONS = {".xls", ".xlsx", ".csv"}
 _TEMPLATE_EXTENSIONS = {".docx", ".xls", ".xlsx"}
 
+PH_FILE = "файл не выбран - перетащите сюда или выберите кнопкой справа"
 PH_SHEET = "- лист -"
 PH_COL = "- столбец -"
 PH_SAVED_TPL = "Выбрать сохранённый..."
@@ -245,7 +247,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._build_header()
         self._build_mode_switcher()
 
-        # Основной раздел «Генератор»
+        # Общая сетка. При переключении карточка данных остаётся на месте.
         self.gen_container = ctk.CTkFrame(self, fg_color="transparent")
         self.gen_container.pack(fill="both", expand=True)
         self.gen_container.columnconfigure(0, weight=1)
@@ -261,8 +263,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         )
         self.status_label.grid(row=3, column=0, sticky="ew", pady=(0, 8))
 
-        # Плейсхолдер раздела «Таблица с почты» (реализуется в Глобальном обновлении 2)
-        self.post_container = self._build_post_placeholder()
+        self.post_container = PostPanel(self)
 
         self._rebuild_template_rows()
         self._apply_split_folders_ui()
@@ -303,104 +304,61 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.mode_switch.set(MODE_GEN)
         self.mode_switch.pack(fill="x", padx=20, pady=(8, 0))
 
-    def _build_post_placeholder(self) -> ctk.CTkFrame:
-        frame = ctk.CTkFrame(self, fg_color="transparent")
-        card = ctk.CTkFrame(frame, border_width=1, corner_radius=8)
-        card.pack(fill="both", expand=True, padx=20, pady=16)
-        ctk.CTkLabel(
-            card,
-            text="ТАБЛИЦА С ПОЧТЫ",
-            font=("Arial", 15, "bold"),
-        ).pack(pady=(90, 8))
-        ctk.CTkLabel(
-            card,
-            text="Раздел сопоставления отчёта Почты России в разработке.",
-            font=("Arial", 13),
-            text_color="gray",
-        ).pack()
-        return frame
+    def build_file_row(self, card, title, pick, clear):
+        ctk.CTkLabel(card, text=title, font=("Arial", 13, "bold")).pack(
+            anchor="w", padx=12, pady=(9, 3))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=2)
+        row.columnconfigure(0, weight=1)
+        label = ctk.CTkLabel(row, text=PH_FILE, text_color="gray", anchor="w", width=1)
+        label.grid(row=0, column=0, sticky="ew")
+        pick_btn = ctk.CTkButton(row, text="", image=self.icon_folder, width=36, height=30,
+                                 command=pick, **GRAY_BTN)
+        pick_btn.grid(row=0, column=1, padx=(6, 3))
+        clear_btn = ctk.CTkButton(row, text="", image=self.icon_trash, width=36, height=30,
+                                  command=clear, **RED_BTN)
+        clear_btn.grid(row=0, column=2)
+        return label, pick_btn, clear_btn
+
+    @staticmethod
+    def build_sheet_menu(row, command):
+        ctk.CTkLabel(row, text="Лист:", font=("Arial", 11)).pack(side="left", padx=(0, 4))
+        menu = ctk.CTkOptionMenu(row, values=[PH_SHEET], width=132, dynamic_resizing=False,
+                                 text_color=("black", "white"), command=command, state="disabled")
+        menu.pack(side="left", padx=(0, 14))
+        return menu
 
     def _build_data_card(self, parent) -> None:
         self.data_card = ctk.CTkFrame(parent, border_width=1, corner_radius=8)
         self.data_card.grid(row=0, column=0, sticky="ew", padx=20, pady=(10, 0))
-
-        ctk.CTkLabel(
-            self.data_card, text="ДАННЫЕ (EXCEL / CSV)", font=("Arial", 13, "bold")
-        ).pack(anchor="w", padx=12, pady=(9, 3))
-
-        fr = ctk.CTkFrame(self.data_card, fg_color="transparent")
-        fr.pack(fill="x", padx=12, pady=2)
-        self.data_path_label = ctk.CTkLabel(
-            fr,
-            text="файл не выбран - перетащите сюда или выберите кнопкой справа",
-            text_color="gray",
-            anchor="w",
-        )
-        self.data_path_label.pack(side="left", fill="x", expand=True)
-        self.pick_data_btn = ctk.CTkButton(
-            fr,
-            text="",
-            image=self.icon_folder,
-            width=36,
-            height=30,
-            command=self.select_data_file,
-            **GRAY_BTN,
-        )
-        self.pick_data_btn.pack(side="left", padx=(6, 3))
-        self.clear_data_btn = ctk.CTkButton(
-            fr,
-            text="",
-            image=self.icon_trash,
-            width=36,
-            height=30,
-            command=self.clear_data_file,
-            **RED_BTN,
-        )
-        self.clear_data_btn.pack(side="left")
-
-        dr = ctk.CTkFrame(self.data_card, fg_color="transparent")
-        dr.pack(fill="x", padx=12, pady=(4, 2))
-        ctk.CTkLabel(dr, text="Лист:", font=("Arial", 11)).pack(side="left", padx=(0, 4))
-        self.sheet_var = ctk.StringVar(value=PH_SHEET)
-        self.sheet_menu = ctk.CTkOptionMenu(
-            dr,
-            variable=self.sheet_var,
-            values=[PH_SHEET],
-            width=132,
-            dynamic_resizing=False,
-            text_color=("black", "white"),
-            command=self.on_sheet_change,
-            state="disabled",
-        )
-        self.sheet_menu.pack(side="left", padx=(0, 14))
-
-        self.addr_col_title = ctk.CTkLabel(dr, text="Столбец с адресом:", font=("Arial", 11))
-        self.addr_col_title.pack(side="left", padx=(0, 4))
+        self.data_path_label, self.pick_data_btn, self.clear_data_btn = self.build_file_row(
+            self.data_card, "ДАННЫЕ (EXCEL / CSV)", self.select_data_file, self.clear_data_file)
+        self.fields = ctk.CTkFrame(self.data_card, fg_color="transparent")
+        self.fields.pack(fill="x", padx=12, pady=(0, 8))
+        self.sheet_title = ctk.CTkLabel(self.fields, text="Лист:", font=("Arial", 11))
+        self.addr_col_title = ctk.CTkLabel(self.fields, font=("Arial", 11))
+        self.account_title = ctk.CTkLabel(self.fields, font=("Arial", 11))
         self.col_var = ctk.StringVar(value=PH_COL)
-        self.col_menu = ctk.CTkOptionMenu(
-            dr,
-            variable=self.col_var,
-            values=[PH_COL],
-            width=176,
-            dynamic_resizing=False,
-            text_color=("black", "white"),
-            command=self.on_address_column_change,
-            state="disabled",
-        )
-        self.col_menu.pack(side="left")
-
-        ar = ctk.CTkFrame(self.data_card, fg_color="transparent")
-        ar.pack(fill="x", padx=12, pady=(4, 8))
-        self.account_title = ctk.CTkLabel(ar, text="Столбец с лицевым счётом:", font=("Arial", 11))
-        self.account_title.pack(side="left", padx=(0, 4))
         self.account_var = ctk.StringVar(value=PH_COL)
-        self.account_menu = ctk.CTkOptionMenu(
-            ar, variable=self.account_var, values=[PH_COL], width=176,
-            dynamic_resizing=False, text_color=("black", "white"),
-            command=self.on_account_column_change, state="disabled",
-        )
-        self.account_menu.pack(side="left")
+        style = dict(dynamic_resizing=False, text_color=("black", "white"), state="disabled")
+        self.sheet_menu = ctk.CTkOptionMenu(self.fields, width=132, values=[PH_SHEET],
+                                            command=self.on_sheet_change, **style)
+        self.col_menu = ctk.CTkOptionMenu(self.fields, variable=self.col_var, width=176,
+                                          values=[PH_COL], command=self.on_address_column_change, **style)
+        self.account_menu = ctk.CTkOptionMenu(self.fields, variable=self.account_var, width=176,
+                                              values=[PH_COL], command=self.on_account_column_change, **style)
+        self._show_generator_fields()
 
+    def _show_generator_fields(self):
+        self.fields.columnconfigure((1, 3), weight=0, uniform="")
+        self.addr_col_title.configure(text="Столбец с адресом:")
+        self.account_title.configure(text="Столбец с лицевым счётом:")
+        self.sheet_title.grid(row=0, column=0, sticky="w", padx=(0, 4), pady=(4, 0))
+        self.sheet_menu.grid(row=0, column=1, columnspan=2, sticky="w", padx=(0, 14), pady=(4, 0))
+        self.addr_col_title.grid(row=0, column=3, sticky="w", padx=(0, 4), pady=(4, 0))
+        self.col_menu.grid(row=0, column=4, sticky="w", pady=(4, 0))
+        self.account_title.grid(row=1, column=0, columnspan=2, sticky="w", padx=(0, 4), pady=(6, 0))
+        self.account_menu.grid(row=1, column=2, columnspan=3, sticky="w", pady=(6, 0))
 
     def _build_templates_card(self, parent) -> None:
         self.tpl_card = ctk.CTkFrame(parent, border_width=1, corner_radius=8)
@@ -490,7 +448,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.action_box.grid(row=2, column=0, sticky="ew", padx=20, pady=(10, 0))
         self.action_box.columnconfigure((0, 1), weight=1, uniform="act")
 
-        tr = ctk.CTkFrame(self.action_box, fg_color="transparent")
+        tr = self.trim_row = ctk.CTkFrame(self.action_box, fg_color="transparent")
         tr.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
         self.trim_var = ctk.BooleanVar(value=False)
         self.trim_cb = ctk.CTkCheckBox(
@@ -629,13 +587,33 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.show_status("Подождите окончания обработки...", "orange")
             return
         self.hide_error_popup()
+        self._cancel_reset_job()
         self._mode = new_mode
+        self.show_status("")
+        if self.controller.source and self.controller.effective_sheet() is None:
+            # «Все листы» доступно только в генераторе. Для почты показываем первый лист.
+            self.data_path_label.configure(
+                text=self.controller.get_source_label(single_sheet=new_mode == MODE_POST),
+                text_color=("black", "white"))
+
         if new_mode == MODE_POST:
-            self.gen_container.pack_forget()
-            self.post_container.pack(fill="both", expand=True)
+            self.tpl_card.grid_remove()
+            self.trim_row.grid_remove()
+            self.post_container.show()
+            self.gen_as_btn.grid_remove()
+            self.left_col.grid_configure(columnspan=2, padx=0)
+            self.gen_btn.configure(text="Разложить по папкам...", command=self.post_container.run)
+            self.save_info_label.configure(text="")
+            self.save_name_label.configure(text="")
+            self.addr_col_title.configure(text_color=("black", "white"))
+            self.account_title.configure(text_color=("black", "white"))
+            self._refresh_sheet_and_column_menus()
         else:
-            self.post_container.pack_forget()
-            self.gen_container.pack(fill="both", expand=True)
+            self.post_container.hide()
+            self._show_generator_fields()
+            self.tpl_card.grid()
+            self.trim_row.grid()
+            self._apply_split_folders_ui()
 
     def toggle_theme(self) -> None:
         if ctk.get_appearance_mode() == "Dark":
@@ -827,7 +805,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     # ------------------------------------------------------------------
 
     def _drops_closed(self) -> bool:
-        return self._mode != MODE_GEN or self.is_busy() or self.grab_current() is not None
+        return self.is_busy() or self.grab_current() is not None
 
     def _split_y_in_window(self) -> int:
         self.update_idletasks()
@@ -837,6 +815,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if self._drops_closed():
             return REFUSE_DROP
         self.hide_error_popup()
+        self._ov_bot_lbl.configure(text="⬇  Таблица с почты (Excel)" if self._mode == MODE_POST
+                                   else "⬇  Шаблоны (Word / Excel)")
         h = max(self.winfo_height(), 1)
         split = min(max(self._split_y_in_window() / h, 0.18), 0.72)
         self._ov_top.place(relx=0.02, rely=0.01, relwidth=0.96, relheight=split - 0.02)
@@ -863,6 +843,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if not raw_paths:
             return event.action
 
+        if any(Path(path).is_dir() for path in raw_paths):
+            self.show_modal_error("Не тот файл", "Перетащите файл. Папку можно выбрать после нажатия кнопки внизу.")
+            return REFUSE_DROP
+
         rel_y = event.y_root - self.winfo_rooty()
         if rel_y < self._split_y_in_window():
             if len(raw_paths) == 1 and os.path.splitext(raw_paths[0])[1].lower() in _DATA_EXTENSIONS:
@@ -872,8 +856,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self.show_modal_error(
                     "Не тот файл",
                     "В верхнюю зону «Данные» нужно перетащить один файл Excel или CSV (.xlsx, .xls, .csv).\n\n"
-                    f"Перетащено: {names}\n\nШаблоны Word/Excel перетащите ниже, в зону «Шаблоны».",
+                    f"Перетащено: {names}",
                 )
+        elif self._mode == MODE_POST:
+            if len(raw_paths) == 1 and Path(raw_paths[0]).suffix.lower() in (".xls", ".xlsx"):
+                self.process_data_file(raw_paths[0], postal=True)
+            else:
+                self.show_modal_error("Не тот файл", "В нижнюю зону перетащите одну таблицу с почты (.xlsx, .xls).")
         else:
             bad: list[str] = []
             has_doc = False
@@ -912,7 +901,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if path:
             self.process_data_file(path)
 
-    def process_data_file(self, path: str) -> None:
+    def process_data_file(self, path: str, postal: bool = False) -> None:
         if self.is_busy():
             return
         self._set_busy(True)
@@ -922,49 +911,55 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.progress_bar.place(relx=0.5, rely=1, y=-2, anchor="s", relwidth=0.92)
 
         def worker() -> None:
-            ok, msg = self.controller.load_source(path)
-            self.after_ui(lambda: self._on_data_loaded(ok, msg))
+            load = self.controller.load_post if postal else self.controller.load_source
+            ok, msg = load(path)
+            self.after_ui(lambda: self._on_data_loaded(ok, msg, postal))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_data_loaded(self, ok: bool, msg: str) -> None:
+    def _on_data_loaded(self, ok: bool, msg: str, postal: bool) -> None:
         self.progress_bar.stop()
         self.progress_bar.place_forget()
         self._set_busy(False)
-        if ok:
-            self._flash_data_label(msg)
-            self._refresh_sheet_and_column_menus()
-            self.update_save_info()
-            self.show_status("", "gray")
-        else:
+        if not ok:
             self.show_status(msg, "red")
+            return
+        if postal:
+            self.post_container.loaded(msg)
+        else:
+            self.flash_file_label(self.data_path_label, msg)
+            self._refresh_sheet_and_column_menus(reset=True)
+            self.update_save_info()
+        self.show_status("")
 
     def clear_data_file(self) -> None:
         if self.is_busy():
             return
         self.controller.clear_source()
-        self.data_path_label.configure(
-            text="файл не выбран - перетащите сюда или выберите кнопкой справа",
-            text_color="gray",
-        )
-        self._refresh_sheet_and_column_menus()
+        self.reset_file_label(self.data_path_label)
+        self._refresh_sheet_and_column_menus(reset=True)
         self.update_save_info()
-        self.show_status("", "gray")
+        self.show_status("")
 
-    def _flash_data_label(self, msg: str) -> None:
-        self.data_path_label.configure(text=msg, text_color="#2ecc71")
-        self.after(
-            1800,
-            lambda: self.data_path_label.configure(
-                text_color=("black", "white") if self.controller.source else "gray"
-            ),
-        )
+    @staticmethod
+    def reset_file_label(label):
+        label.configure(text=PH_FILE, text_color="gray")
 
-    def _refresh_sheet_and_column_menus(self) -> None:
+    def flash_file_label(self, label, msg):
+        label.configure(text=msg, text_color="#2ecc71")
+        self.after(1800, lambda: label.configure(text_color=("black", "white"))
+                   if label.cget("text") == msg else None)
+
+    def _refresh_sheet_and_column_menus(self, reset=False) -> None:
+        postal = self._mode == MODE_POST
+        enabled = postal or self.controller.split_folders
         sheets = self.controller.get_sheets()
+        cols = self.controller.get_columns()
+        if postal or reset:
+            self.post_container.refresh_columns(cols, reset)
         if not sheets:
             self.sheet_menu.configure(values=[PH_SHEET], state="disabled")
-            self.sheet_var.set(PH_SHEET)
+            self.sheet_menu.set(PH_SHEET)
             self.col_menu.configure(values=[PH_COL], state="disabled")
             self.col_var.set(PH_COL)
             self.account_menu.configure(values=[PH_COL], state="disabled")
@@ -972,22 +967,21 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             return
 
         if len(sheets) > 1:
-            vals = sheets if self.controller.split_folders else [SHEET_ALL] + sheets
+            vals = sheets if enabled else [SHEET_ALL] + sheets
             self.sheet_menu.configure(values=vals, state="normal")
             eff = self.controller.effective_sheet()
-            self.sheet_var.set(eff if eff in vals else (SHEET_ALL if eff is None else sheets[0]))
+            self.sheet_menu.set(eff or (sheets[0] if enabled else SHEET_ALL))
         else:
             self.sheet_menu.configure(values=sheets, state="disabled")
-            self.sheet_var.set(sheets[0])
+            self.sheet_menu.set(sheets[0])
 
-        cols = self.controller.get_columns()
-        if cols and self.controller.split_folders:
+        if cols and enabled:
             self.col_menu.configure(values=cols, state="normal")
         else:
             self.col_menu.configure(values=cols or [PH_COL], state="disabled")
 
         self.account_menu.configure(
-            values=cols or [PH_COL], state="normal" if cols and self.controller.split_folders else "disabled"
+            values=cols or [PH_COL], state="normal" if cols and enabled else "disabled"
         )
         self.account_var.set(self.controller.account_column or PH_COL)
         cur_col = self.controller.address_column
@@ -997,9 +991,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         if self.is_busy():
             return
         msg = self.controller.select_sheet(choice)
-        self._flash_data_label(msg)
-        self._refresh_sheet_and_column_menus()
-        if self.controller.split_folders and self.controller.address_column:
+        self.flash_file_label(self.data_path_label, msg)
+        self._refresh_sheet_and_column_menus(reset=True)
+        if self._mode == MODE_GEN and self.controller.split_folders and self.controller.address_column:
             ok, vmsg = self.controller.validate_current_addresses()
             self.show_status(vmsg, "gray" if ok else "red")
         else:
@@ -1008,11 +1002,19 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def on_account_column_change(self, column: str) -> None:
         if self.is_busy() or column == PH_COL:
             return
+        if self._mode == MODE_POST:
+            self.controller.account_column = column
+            self.show_status("")
+            return
         ok, msg = self.controller.select_account_column(column)
         self.show_status(msg, "gray" if ok else "red")
 
     def on_address_column_change(self, column: str) -> None:
         if self.is_busy() or column == PH_COL:
+            return
+        if self._mode == MODE_POST:
+            self.controller.address_column = column
+            self.show_status("")
             return
         ok, msg = self.controller.select_address_column(column)
         self.show_status(msg, "gray" if ok else "red")
@@ -1406,18 +1408,18 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         btn.configure(text="", image=self.icon_check)
 
         def reset_vis() -> None:
+            self._reset_vis_job = None
             if btn.winfo_exists():
                 btn.configure(text=orig_text, image=None)
 
-        self._reset_vis_job = self.after(1800, reset_vis)
+        self._reset_vis_job = (self.after(1800, reset_vis), reset_vis)
 
     def _cancel_reset_job(self) -> None:
         if self._reset_vis_job is not None:
-            try:
-                self.after_cancel(self._reset_vis_job)
-            except Exception:
-                pass
-            self._reset_vis_job = None
+            job, reset_vis = self._reset_vis_job
+            self.after_cancel(job)
+            reset_vis()
+
 
     # ------------------------------------------------------------------
     # Блокировка контролов на время проверки/генерации и закрытие окна
@@ -1450,10 +1452,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                     w.configure(state=st)
             self._locked_states = {}
             # Пересинхронизируем зависящие от режима меню
-            self._apply_split_folders_ui()
+            if self._mode == MODE_GEN:
+                self._apply_split_folders_ui()
 
     def update_save_info(self, *_) -> None:
-        if not hasattr(self, "save_info_label"):
+        if self._mode == MODE_POST or not hasattr(self, "save_info_label"):
             return
         if self.controller.split_folders:
             self.save_info_label.configure(text="")

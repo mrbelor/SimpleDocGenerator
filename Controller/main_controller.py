@@ -12,6 +12,7 @@ from pathlib import Path
 from constants import APP_NAME, PACKETS, SHEET_ALL
 from Model import generate_documents, open_source
 from Model.compo.errors import UserError
+from Model.post_table import read_post
 from Model.pipeline import (
     CheckResult,
     FolderBuildResult,
@@ -40,6 +41,8 @@ class MainController:
         self.config = ConfigManager()
         self.name = APP_NAME
 
+        self.post_sheets = {}
+        self.post_path = None
         self.source = None  # Model.Source | None
         self.source_sheet: str | None = None  # None -> «Все листы» (только при split_folders=False)
         self.address_column: str | None = None
@@ -195,6 +198,31 @@ class MainController:
             _print_exc()
             return False, f"Ошибка чтения файла: {e}"
 
+    def load_post(self, path: str) -> tuple[bool, str]:
+        try:
+            self.post_sheets = read_post(path)
+            self.post_path = Path(path)
+            return True, self.post_label(next(iter(self.post_sheets)))
+        except Exception as exc:
+            return False, f"Ошибка чтения файла: {exc}"
+
+    def post_label(self, sheet):
+        count = max(0, len(self.post_sheets[sheet]) - 1)
+        suffix = f" -> {sheet}" if len(self.post_sheets) > 1 else ""
+        return f"{self.post_path.name}{suffix}  ({count} строк)"
+
+    def clear_post(self):
+        self.post_sheets = {}
+        self.post_path = None
+
+    def get_report_folder(self):
+        folder = self.config.config.get("last_report_folder")
+        return self._nearest_existing_dir(folder) if folder else self.get_last_output_folder()
+
+    def remember_report_folder(self, folder):
+        self.config.config["last_report_folder"] = str(folder)
+        self.config.save()
+
     def clear_source(self) -> None:
         self.source = None
         self.source_sheet = None
@@ -212,11 +240,13 @@ class MainController:
         self._sync_account_column(cols)
         return self.get_source_label()
 
-    def get_source_label(self) -> str:
+    def get_source_label(self, *, single_sheet=False) -> str:
         if self.source is None:
             return "файл не выбран"
         sh = self.effective_sheet()
-        rows_cnt = len(self.source.records(sh))
+        if single_sheet and sh is None:
+            sh = self.get_sheets()[0]
+        rows_cnt = len(self.source.sheets[sh]) if sh is not None else sum(map(len, self.source.sheets.values()))
         if sh is None or len(self.get_sheets()) <= 1:
             return f"{self.source.path.name}  ({rows_cnt} строк)"
         return f"{self.source.path.name} -> {sh}  ({rows_cnt} строк)"
