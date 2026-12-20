@@ -256,7 +256,7 @@ class MainController:
             names = {"лс", "лицевой_счет", "лицевой счет", "лицевой счёт", "лицевой счет абонента"}
             self.account_column = next((c for c in columns if c.casefold() in names), None)
 
-    def select_account_column(self, column: str) -> tuple[bool, str]:
+    def select_account_column(self, column: str | None) -> tuple[bool, str]:
         self.account_column = column
         return self.validate_current_addresses()
 

@@ -31,6 +31,7 @@ _TEMPLATE_EXTENSIONS = {".docx", ".xls", ".xlsx"}
 PH_FILE = "файл не выбран - перетащите сюда или выберите кнопкой справа"
 PH_SHEET = "- лист -"
 PH_COL = "- столбец -"
+NO_ACCOUNT_COL = "Без лицевого счёта"
 PH_SAVED_TPL = "Выбрать сохранённый..."
 
 WIN_SIZE = (660, 620)
@@ -981,9 +982,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             self.col_menu.configure(values=cols or [PH_COL], state="disabled")
 
         self.account_menu.configure(
-            values=cols or [PH_COL], state="normal" if cols and enabled else "disabled"
+            values=[NO_ACCOUNT_COL, *cols] if cols else [PH_COL],
+            state="normal" if cols and enabled else "disabled",
         )
-        self.account_var.set(self.controller.account_column or PH_COL)
+        self.account_var.set(self.controller.account_column or (NO_ACCOUNT_COL if cols else PH_COL))
         cur_col = self.controller.address_column
         self.col_var.set(cur_col if (cur_col and cur_col in cols) else PH_COL)
 
@@ -1002,11 +1004,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def on_account_column_change(self, column: str) -> None:
         if self.is_busy() or column == PH_COL:
             return
+        account_column = None if column == NO_ACCOUNT_COL else column
         if self._mode == MODE_POST:
-            self.controller.account_column = column
+            self.controller.account_column = account_column
             self.show_status("")
             return
-        ok, msg = self.controller.select_account_column(column)
+        ok, msg = self.controller.select_account_column(account_column)
         self.show_status(msg, "gray" if ok else "red")
 
     def on_address_column_change(self, column: str) -> None:

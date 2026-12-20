@@ -98,7 +98,7 @@ def distribute_post(records, columns, rows, root: Path, config_path, progress, c
     warnings = []
     for num, rec in enumerate(records, 2):
         address = str(rec[columns["address"]]).strip()
-        account = str(rec[columns["account"]]).strip()
+        account = str(rec.get(columns.get("account"), "")).strip()
         folder = None
         for packet in ("1", "2", "3", "УК"):
             day = dates.get("2" if packet == "УК" else packet)
@@ -111,13 +111,14 @@ def distribute_post(records, columns, rows, root: Path, config_path, progress, c
             match = next((row for other, row in by_day[day] if key.matches(other)), None)
             if match is None:
                 continue
-            if not address or not account:
+            if not address or ("account" in columns and not account):
                 warnings.append(f"Строка {num}. Нет адреса или лицевого счёта для поиска папки.")
                 break
             if folder is None:
                 folder = _find_folder(root, address, account)
                 if folder is None:
-                    warnings.append(f"Строка {num}. Нет папки для {address} - {account}.")
+                    recipient = f"{address} - {account}" if account else address
+                    warnings.append(f"Строка {num}. Нет папки для {recipient}.")
                     break
             dest = folder / packet / "Почта.xlsx"
             if not dest.parent.is_dir():

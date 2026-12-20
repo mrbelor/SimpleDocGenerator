@@ -106,7 +106,7 @@ def prepare_data_and_addresses(
         if address_column not in cols:
             raise UserError(f'На листе "{active_sheet}" нет столбца "{address_column}".')
 
-        if not account_column or account_column not in cols:
+        if account_column is not None and account_column not in cols:
             raise UserError("Выберите столбец с лицевым счётом.")
 
         table_rows: list[TableRow] = []
@@ -119,7 +119,7 @@ def prepare_data_and_addresses(
                 )
             value = rec.get(account_column, "")
             account = str(int(value) if isinstance(value, float) and value.is_integer() else value).strip()
-            if not account:
+            if account_column is not None and not account:
                 raise UserError(f'В столбце "{account_column}" пустой лицевой счёт (строка {excel_row}).')
             table_rows.append(TableRow(excel_row, addr, account))
         check_folder_names(table_rows, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
@@ -499,8 +499,6 @@ def run_folder_pipeline(
 
     Возвращает FolderBuildResult или None, если пользователь остановил сборку на окне предупреждения.
     """
-    if any(not row.account for row in table_rows):
-        raise UserError("Для каждой папки нужен лицевой счёт. Выберите столбец с лицевым счётом.")
     check_folder_names(table_rows, trim_3rd_comma=trim_3rd_comma, trim_novosibirsk=trim_novosibirsk)
     tmp = Path(tempfile.mkdtemp(prefix="sdg_pipeline_"))
     tmp_word = tmp / "word"

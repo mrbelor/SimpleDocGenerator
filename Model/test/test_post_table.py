@@ -74,6 +74,16 @@ class PostTableTests(unittest.TestCase):
         self.addCleanup(wb.close)
         self.assertEqual(list(wb.active.values), [tuple(self.header), tuple(row)])
 
+    def test_finds_address_folder_without_account_column(self):
+        addr = self.records[0]["address"]
+        self.records = [{"address": addr}]
+        folder = self.root / "Отчет" / addr / "1"
+        folder.mkdir(parents=True)
+        self.write_post([addr, "0001", "01.03.2026", ""])
+        self.assertEqual(self.distribute(), 1)
+        self.assertTrue((folder / "Почта.xlsx").is_file())
+        self.assertFalse((self.folders[0] / "1" / "Почта.xlsx").exists())
+
     def test_no_match_does_not_touch_previous_files(self):
         old = self.folders[0] / "1" / "Почта.xlsx"
         old.write_bytes(b"old")

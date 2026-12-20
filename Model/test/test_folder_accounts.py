@@ -75,8 +75,20 @@ class FolderAccountTests(unittest.TestCase):
                 self.source.sheets['Sheet']['лс'] = values
                 with self.assertRaises(UserError):
                     self.prepare()
-        with self.assertRaises(UserError):
+        with self.assertRaisesRegex(UserError, "совпадают имена папок"):
             prepare_data_and_addresses(self.source, 'Sheet', True, 'Address', False)
+
+    def test_routes_unique_addresses_without_account_column(self):
+        frame = self.source.sheets['Sheet']
+        frame.drop(columns='лс', inplace=True)
+        frame['Address'] = ['First street', 'Second street']
+        data, rows = prepare_data_and_addresses(self.source, 'Sheet', True, 'Address', False)
+        output = self.root / 'output'
+        with patch('Model.pipeline.convert_all', side_effect=synthetic_convert):
+            result = run_folder_pipeline(data, rows, self.specs[:1], output, False, self.config)
+        self.assertEqual(result.sliced_pdfs_count, 2)
+        for row in rows:
+            self.assertTrue((output / 'Отчет' / row.address / '3' / 'act.pdf').is_file())
 
     def test_bad_account_cannot_escape_folder(self):
         for value in ('a/b', 'a\\b', 'a:b', 'a\n'):

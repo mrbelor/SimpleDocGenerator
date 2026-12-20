@@ -198,8 +198,8 @@ class PostPanel(ctk.CTkFrame):
             choices = dict(uk=self.uk_menu.get(), address=self.controller.address_column,
                            account=self.controller.account_column)
             cols = {k: names[v] for k, v in choices.items() if v in names}
-            if not {"address", "account"} <= cols.keys() or not self.packet_dates:
-                raise UserError("Выберите адрес, лицевой счёт и хотя бы одну дату отправки.")
+            if "address" not in cols or not self.packet_dates:
+                raise UserError("Выберите адрес и хотя бы одну дату отправки.")
             postal_columns = tuple(self.post_column_choices.get(menu.get()) for menu in self.post_menus)
             if None in postal_columns or len(set(postal_columns)) != 2:
                 raise UserError("В таблице с почты выберите разные столбцы для даты и адреса получателя.")
