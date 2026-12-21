@@ -1,7 +1,6 @@
 """Вторая таблица и дополнительные поля раздела «Таблица с почты»."""
 
 from pathlib import Path
-from subprocess import SubprocessError
 from tkinter import filedialog as fd
 
 import customtkinter as ctk
@@ -9,7 +8,7 @@ from openpyxl.utils import get_column_letter
 
 from Model.compo.errors import UserError
 from Model.post_table import distribute_post, post_column_defaults
-from .native_calendar import open_calendar, read_date
+from .calendar_popup import CalendarPopup
 
 
 class PostPanel(ctk.CTkFrame):
@@ -42,10 +41,10 @@ class PostPanel(ctk.CTkFrame):
             app.fields, width=126, dynamic_resizing=False, values=["- столбец -"],
             state="disabled", text_color=("black", "white"))
         self.packet_dates = {}
-        self.calendar_process = None
-        self.calendar_check = None
-        self.bind("<Destroy>", self.close_calendar)
+        self.calendar = None
+        self.calendar_anchor = None
         app.bind("<ButtonPress-1>", self.dismiss_calendar_on_click, add="+")
+        app.bind("<Escape>", self.close_calendar, add="+")
         self.date_buttons = {}
         for col, (key, title) in enumerate((("1", "Дата отправки 1"),
                                            ("2", "Дата отправки 2 и УК"),
@@ -85,34 +84,17 @@ class PostPanel(ctk.CTkFrame):
     def select_date(self, key):
         if self.app.is_busy():
             return
-        self.close_calendar()
         button = self.date_buttons[key]
-        current = self.packet_dates.get(key)
-        self.after_idle(self.open_calendar, key, button, current)
-
-    def open_calendar(self, key, button, current):
-        try:
-            self.calendar_process = open_calendar(button, current)
-        except (ImportError, OSError):
-            self.app.show_modal_error("Ошибка", "Не удалось открыть системный календарь.")
-            return
-        self.poll_calendar(key)
-
-    def poll_calendar(self, key):
-        self.calendar_check = None
-        process = self.calendar_process
-        if process.poll() is None:
-            self.calendar_check = self.after(40, self.poll_calendar, key)
-            return
-        self.calendar_process = None
-        try:
-            chosen = read_date(process, self.packet_dates.get(key))
-        except (OSError, SubprocessError, ValueError):
-            self.app.show_modal_error("Ошибка", "Не удалось открыть системный календарь.")
-            return
-        self.set_date(key, chosen)
+        was_open = self.calendar_anchor is button
+        self.close_calendar()
+        if not was_open:
+            self.calendar_anchor = button
+            self.calendar = CalendarPopup(
+                self.app, button, self.packet_dates.get(key),
+                lambda chosen: self.set_date(key, chosen))
 
     def set_date(self, key, chosen):
+        self.close_calendar()
         if chosen is None:
             self.packet_dates.pop(key, None)
         else:
@@ -120,17 +102,20 @@ class PostPanel(ctk.CTkFrame):
         self.date_buttons[key].configure(text=chosen.strftime("%d.%m.%Y ▾") if chosen else "Выбрать дату ▾")
 
     def dismiss_calendar_on_click(self, event):
-        if self.calendar_process is not None and self.calendar_process.poll() is None:
-            self.close_calendar()
+        if self.calendar is None:
+            return
+        widget = str(event.widget)
+        for parent in (self.calendar, self.calendar_anchor):
+            path = str(parent)
+            if widget == path or widget.startswith(path + "."):
+                return
+        self.close_calendar()
 
     def close_calendar(self, event=None):
-        if self.calendar_check is not None:
-            self.after_cancel(self.calendar_check)
-            self.calendar_check = None
-        if self.calendar_process is not None:
-            if self.calendar_process.poll() is None:
-                self.calendar_process.terminate()
-            self.calendar_process = None
+        if self.calendar is not None:
+            self.calendar.destroy()
+            self.calendar = None
+            self.calendar_anchor = None
 
     def refresh_columns(self, cols, reset=False):
         names = {c.casefold().replace("ё", "е").replace("_", " "): c for c in cols}
