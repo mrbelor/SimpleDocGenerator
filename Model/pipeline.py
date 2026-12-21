@@ -27,7 +27,8 @@ from .compo.word_pdf import convert_all, remove_dir
 from .docmeta import find_page_stamps, strip_stamps
 from .load import Source, transform_time
 from .shablon import MyDocxTemplate, _safe_render, generate_documents, generate_word_with_map
-from .sign import Signer, _ALT_RE, _TEXT_COL_RE, _TEXT_NAME_RE, mark_placeholders
+from .sign import (Signer, _ALT_RE, _CHECK_ALT_RE, _TEXT_COL_RE, _TEXT_NAME_RE,
+                   check_matches, mark_placeholders)
 from .table import TableGenerator
 
 ITOG_DIR = "Итог"
@@ -279,6 +280,12 @@ def _validate_docx_template(
 
         # 2. Быстрая проверка наличия папок и файлов подписей по ВСЕМ строкам таблицы
         all_signer = Signer(str(tpl.path))
+        checks = {(html.unescape(m[2]).strip(), html.unescape(m[3]).strip())
+                  for xml in xml_parts for m in _CHECK_ALT_RE.finditer(xml)}
+        for column, expected in checks:
+            if any(check_matches(item, column, expected) for _, item in check_items):
+                all_signer.pick_check()
+
         for nm in sign_names:
             all_signer.pick(nm, 1)
         for col in sign_cols:

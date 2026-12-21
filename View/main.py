@@ -1243,7 +1243,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         threading.Thread(target=worker, daemon=True).start()
 
     def _finish_preflight(self, clicked_btn: ctk.CTkButton, orig_text: str, res, next_step) -> None:
-        clicked_btn.configure(text=orig_text, image=None)
+        clicked_btn.configure(text=orig_text, image=None, require_redraw=True)
         self.update_idletasks()
 
         if res.has_errors:
@@ -1379,14 +1379,14 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._task = None
         self.progress_bar.stop()
         self.progress_bar.place_forget()
-        active_btn.configure(text=orig_text, image=None)
+        active_btn.configure(text=orig_text, image=None, require_redraw=True)
         self._set_busy(False)
         self.show_status("Ошибка при формировании.", "red")
         self.show_modal_error("Ошибка", err_msg)
 
     def _on_folder_pipeline_done(self, active_btn: ctk.CTkButton, orig_text: str, result) -> None:
         if result is None:
-            active_btn.configure(text=orig_text, image=None)
+            active_btn.configure(text=orig_text, image=None, require_redraw=True)
             self._set_busy(False)
             self.show_status("Остановлено пользователем: папка результата не изменена.", "orange")
             return
@@ -1413,7 +1413,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         def reset_vis() -> None:
             self._reset_vis_job = None
             if btn.winfo_exists():
-                btn.configure(text=orig_text, image=None)
+                btn.configure(text=orig_text, image=None, require_redraw=True)
 
         self._reset_vis_job = (self.after(1800, reset_vis), reset_vis)
 

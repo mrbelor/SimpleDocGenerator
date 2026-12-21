@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from constants import APP_NAME
-from Model.sign import SIGN_PLACEHOLDER, SIGNS_DIR
+from Model.sign import CHECKS_DIR, PLACEHOLDER_FILE, SIGNS_DIR
 
 
 class ConfigManager:
@@ -43,6 +43,7 @@ class ConfigManager:
 
         self.defaults = self._load_belly_defaults()
         self.config = self.load()
+        self._seed_checkmark_examples()
 
     @staticmethod
     def resource_path(relative_path: str) -> Path:
@@ -94,9 +95,27 @@ class ConfigManager:
         """папка Подписи ({{Поле:sign}}) и картинка-заглушка в ней, чтобы было чем отметить место подписи"""
         signs = self.templates_dir / SIGNS_DIR
         signs.mkdir(exist_ok=True)
-        source, dest = self.belly_dir / SIGN_PLACEHOLDER, signs / SIGN_PLACEHOLDER
+        source, dest = self.belly_dir / PLACEHOLDER_FILE, signs / PLACEHOLDER_FILE
         if source.exists() and (not dest.exists() or source.stat().st_mtime > dest.stat().st_mtime):
             shutil.copy2(source, dest)
+
+    def _seed_checkmark_examples(self) -> None:
+        checks = self.templates_dir / CHECKS_DIR
+        checks.mkdir(exist_ok=True)
+        if self.config.get("checkmark_examples_installed"):
+            return
+
+        sources = [path for path in (self.belly_dir / "Галочки пример").glob("*.png")
+                   if path.is_file()]
+        if not sources:
+            return
+
+        for source in sources:
+            dest = checks / source.name
+            if not dest.exists():
+                shutil.copy2(source, dest)
+        self.config["checkmark_examples_installed"] = True
+        self.save()
 
     def _load_belly_defaults(self) -> dict:
         belly_config = self.belly_dir / "config.json"

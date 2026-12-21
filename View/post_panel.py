@@ -203,19 +203,36 @@ class PostPanel(ctk.CTkFrame):
         self.app._cancel_reset_job()
         self.app._set_busy(True)
         self.app.show_status("Ищу отправления...")
-        self.app._run_generation_worker(
-            self.app.gen_btn, "Разложить по папкам...", "Таблица с почты",
-            lambda progress, confirm: distribute_post(
-                source.records(sheet), cols, rows, Path(chosen),
-                self.controller.config.address_config_file, progress, confirm, dates=dates,
-                postal_columns=postal_columns),
-            self.done)
 
-    def done(self, button, text, count):
+        def work(progress, confirm):
+            had_warnings = False
+
+            def confirm_warnings(warnings):
+                nonlocal had_warnings
+                had_warnings = True
+                return confirm(warnings)
+
+            count = distribute_post(
+                source.records(sheet), cols, rows, Path(chosen),
+                self.controller.config.address_config_file, progress, confirm_warnings,
+                dates=dates, postal_columns=postal_columns)
+            return count, had_warnings
+
+        self.app._run_generation_worker(
+            self.app.gen_btn, "Разложить по папкам...", "Таблица с почты", work, self.done)
+
+    def done(self, button, text, result):
+        count, had_warnings = result
         self.app._set_busy(False)
-        if count is None:
-            button.configure(text=text, image=None)
-            self.app.show_status("Остановлено пользователем.")
+        if not count:
+            button.configure(text=text, image=None, require_redraw=True)
+            if count is None:
+                self.app.show_status("Остановлено пользователем.")
+            elif had_warnings:
+                self.app.show_status("Файлы не сохранены. Проверьте предупреждения.", "orange")
+            else:
+                self.app.show_status(
+                    "На выбранные даты не найдено отправлений по адресам из главной таблицы.", "orange")
         else:
             self.app._flash_button_checkmark(button, text)
             self.app.show_status(f"Готово. Сохранено файлов: {count}.", "green")

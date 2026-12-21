@@ -26,18 +26,34 @@ from docxtpl import InlineImage
 from PIL import Image
 
 SIGNS_DIR = "Подписи"
-SIGN_PLACEHOLDER = "заглушка_подписи.png"  # из exe_belly в папку Подписи: чем отметить место в шаблоне
+CHECKS_DIR = "Галочки"
+PLACEHOLDER_FILE = "заглушка.png"
+
 SIGN_HEIGHT = Mm(12)  # подпись тегом в тексте
 _EXT = (".png", ".jpg", ".jpeg")
 _MARK = "@@sign@@"  # метки в замещающем тексте заглушки между render и подменой: столбец
+_CHECK_MARK = "@@check@@"
 _MARK_NAME = "@@signname@@"  # и имя в кавычках
 _QO = r"(?:&quot;|&apos;|[\"'«“„])"  # открывающая кавычка, как она лежит в XML
 _QC = r"(?:&quot;|&apos;|[\"'»”“])"
 _ALT_RE = re.compile(r'\b(descr|title)="\{\{\s*(?:' + _QO + r'([^{}]+?)' + _QC + r'|([^{}:"]+?))\s*:\s*sign\s*\}\}"')
+_CHECK_ALT_RE = re.compile(
+    r'\b(descr|title)="\{\{\s*([^{}=:"]+?)\s*=\s*' + _QO
+    + r'([^{}"]+?)' + _QC + r'\s*:\s*check\s*\}\}'
+    # Word may append the imported image path on a separate line.
+    + r'(?:(?:&#xA;|&#10;|\n)+(?:[A-Za-z]:[\\/]|/)[^"]*[\\/]заглушка(?:_подписи)?\.png)?"'
+)
+_CHECK_TAG = '{{Место установки="Тамбур":check}}'
+_ATTR_CHECK_RE = re.compile(r'\b(?:descr|title)="([^"]*\{\{[^{}]*:\s*check\s*\}\}[^"]*)"', re.I)
 _ATTR_SIGN_RE = re.compile(r'\b([a-zA-Z0-9_:-]+)="([^"]*\{\{[^{}]*:\s*sign\s*\}\}[^"]*)"')
 _TEXT_NAME_RE = re.compile(r"\{\{\s*" + _QO + r"([^{}]+?)" + _QC + r"\s*:\s*sign\s*\}\}")
 _TEXT_COL_RE = re.compile(r"\{\{\s*([^{}:\"'«»“”„]+?)\s*:\s*sign\s*\}\}")
 _BAD_SIGN_RE = re.compile(r"(?:__|(?<!^[a-zA-Z]):)\s*(?:sign|sing|images?)\b|\{[^{}]*\b(?:sign|sing|images?)\b", re.I)
+
+
+def _is_placeholder_alt(value: str) -> bool:
+    label = value.strip().casefold()
+    return label in ("заглушка", PLACEHOLDER_FILE) or "заглушка_подписи" in label
 
 
 def _missing_col(col: str, item: dict) -> ValueError:
@@ -55,6 +71,12 @@ def mark_placeholders(xml: str) -> str:
         attr, name, col = m.group(1), m.group(2), m.group(3)
         return f'{attr}="{_MARK_NAME}{name}"' if name is not None else f'{attr}="{_MARK}{col}"'
     xml = _ALT_RE.sub(sub, xml)
+    xml = _CHECK_ALT_RE.sub(
+        lambda m: f'{m[1]}="{_CHECK_MARK}{m[2].strip()}={m[3].strip()}"', xml)
+    bad_check = _ATTR_CHECK_RE.search(xml)
+    if bad_check:
+        raise ValueError(f'В замещающем тексте картинки оставьте только тег вида {_CHECK_TAG}.')
+
     bad = _ATTR_SIGN_RE.search(xml)
     if bad:
         attr, val = bad.group(1), html.unescape(bad.group(2))
@@ -116,6 +138,8 @@ class Signer:
 
     def __init__(self, template_path):
         self.root = Path(template_path).parent / SIGNS_DIR
+        self.checks = self.root.with_name(CHECKS_DIR)
+        self._check_files = None
         self._dirs = None
         self._last = {}
 
@@ -148,6 +172,23 @@ class Signer:
         f = random.choice([p for p in files if p != self._last.get(key)] or files)
         self._last[key] = f
         return f
+
+    def pick_check(self) -> Path:
+        if self._check_files is None:
+            self._check_files = sorted(
+                p for p in self.checks.glob("*")
+                if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in _EXT
+                and not _is_placeholder_alt(p.name)
+            )
+        if not self._check_files:
+            raise ValueError(f'Положите картинки галочек PNG или JPG в папку «{self.checks}».')
+        return random.choice(self._check_files)
+
+
+def check_matches(item: dict, col: str, expected: str) -> bool:
+    if col not in item:
+        raise ValueError(f'В таблице нет столбца «{col}» для тега галочки.')
+    return str(item[col]).strip().casefold() == expected.casefold()
 
 
 class _TextSign(InlineImage):
@@ -210,9 +251,11 @@ def swap_placeholders(tpl, item: dict, row: int, signer: Signer) -> None:
                         tags.add((_MARK_NAME, v[len(_MARK_NAME):]))
                     elif v.startswith(_MARK):
                         tags.add((_MARK, v[len(_MARK):]))
+                    elif v.startswith(_CHECK_MARK):
+                        tags.add((_CHECK_MARK, v[len(_CHECK_MARK):]))
             if len(tags) > 1:
                 raise ValueError(
-                    f'У картинки "{docpr.get("name", "")}" указаны два разных тега подписи '
+                    f'У картинки "{docpr.get("name", "")}" указаны два разных тега '
                     "в «Заголовке» и «Описании». Оставьте один."
                 )
             if not tags:
@@ -227,25 +270,34 @@ def swap_placeholders(tpl, item: dict, row: int, signer: Signer) -> None:
                             )
                 for e in els:
                     for attr in ("descr", "title"):
-                        if "заглушка_подписи" in e.get(attr, "").lower():
+                        if _is_placeholder_alt(e.get(attr, "")):
                             raise ValueError(
-                                "В шаблоне вставлена «заглушка_подписи.png», но в её «Замещающем тексте» "
-                                'не указан тег подписи {{Столбец:sign}} или {{"Имя":sign}}.'
+                                "В шаблоне вставлена картинка-заглушка, но в её «Замещающем тексте» "
+                                f'не указан тег подписи или галочки, например {_CHECK_TAG}.'
                             )
                 continue
             mark, raw_val = next(iter(tags))
-            if mark == _MARK_NAME:
-                name = raw_val
+            if mark == _CHECK_MARK:
+                col, expected = raw_val.split("=", 1)
+                if not check_matches(item, col, expected):
+                    wrapper = drawing.getparent()
+                    wrapper.getparent().remove(wrapper)
+                    continue
+                path = signer.pick_check()
+                name = f"Галочка: {expected}"
             else:
-                if raw_val not in item:
-                    raise _missing_col(raw_val, item)
-                name = item[raw_val]
-            path = signer.pick(name, row)
+                if mark == _MARK_NAME:
+                    name = raw_val
+                else:
+                    if raw_val not in item:
+                        raise _missing_col(raw_val, item)
+                    name = item[raw_val]
+                path = signer.pick(name, row)
             image = part.package.get_or_add_image_part(io.BytesIO(path.read_bytes()))
             drawing.find(".//" + qn("a:blip")).set(qn("r:embed"), part.relate_to(image, RT.IMAGE))
             _fit(drawing, path)
             for e in els:
                 for attr in ("descr", "title"):
                     v = e.get(attr, "")
-                    if v.startswith(mark) or "заглушка_подписи" in v.lower():
+                    if v.startswith(mark) or _is_placeholder_alt(v):
                         e.set(attr, str(name))
