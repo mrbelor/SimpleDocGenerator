@@ -96,13 +96,17 @@ def distribute_post(records, columns, rows, root: Path, config_path, progress, c
 
     targets = {}
     warnings = []
+    uk_column = columns.get("uk")
+    has_uk_address = False
     for num, rec in enumerate(records, 2):
         address = str(rec[columns["address"]]).strip()
         account = str(rec.get(columns.get("account"), "")).strip()
+        uk_address = str(rec.get(uk_column) or "").strip()
+        has_uk_address |= bool(uk_address)
         folder = None
         for packet in ("1", "2", "3", "УК"):
             day = dates.get("2" if packet == "УК" else packet)
-            addr = str(rec.get(columns.get("uk"), "")).strip() if packet == "УК" else address
+            addr = uk_address if packet == "УК" else address
             if not addr or day not in by_day:
                 continue
             key = address_key(addr, config_path)
@@ -126,6 +130,11 @@ def distribute_post(records, columns, rows, root: Path, config_path, progress, c
                 continue
             targets.setdefault(dest, match)
 
+    if dates.get("2") in by_day:
+        if uk_column is None:
+            warnings.insert(0, "Пакет УК пропущен: выберите столбец «Адрес УК» в главной таблице.")
+        elif not has_uk_address:
+            warnings.insert(0, "Пакет УК пропущен: выбранный столбец «Адрес УК» пуст.")
     existing = [path for path in targets if path.exists()]
     if existing:
         warnings.append("При продолжении программа заменит файлы:\n" +
