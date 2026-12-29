@@ -243,17 +243,11 @@ def _validate_docx_template(
     table_spec = TableGenerator._load_marker_spec(str(tpl.path))
     is_table = table_spec is not None
 
-    if split_folders:
-        if is_table and tpl.packet != "УК":
-            raise UserError(
-                f'Шаблон "{tpl.name}" содержит таблицу реестра ({{{{...:table}}}}), '
-                f'но для него выбран пакет "{tpl.packet}". Выберите пакет «УК».'
-            )
-        if not is_table and tpl.packet == "УК":
-            warnings.append(
-                f'Шаблон "{tpl.name}" назначен в пакет «УК», но не содержит тега реестра {{{{...:table}}}} '
-                "(будет создано отдельное письмо на каждую строку таблицы)."
-            )
+    if split_folders and is_table and tpl.packet != "УК":
+        raise UserError(
+            f'Шаблон "{tpl.name}" содержит таблицу реестра ({{{{...:table}}}}), '
+            f'но для него выбран пакет "{tpl.packet}". Выберите пакет «УК».'
+        )
 
     try:
         text_cols, sign_cols, sign_names = _extract_docx_tags(xml_parts)

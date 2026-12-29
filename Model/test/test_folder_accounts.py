@@ -124,15 +124,14 @@ class FolderAccountTests(unittest.TestCase):
         specs = self.specs + [TemplateSpec('act (2).docx', self.root/'act (2).docx', '3')]
         self.assertEqual(output_stems(specs), ['act', 'act (3)', 'act (2)'])
 
-    def test_uk_warning_is_skippable_and_routes_single_page_letters(self):
+    def test_uk_routes_single_page_letters_without_registry_warning(self):
         check = preflight_check(self.source, 'Sheet', self.specs, True, 'Address', False,
                                 self.config, account_column='лс')
         self.assertFalse(check.errors, check.errors)
-        self.assertTrue(any('УК' in message for message in check.warnings))
+        self.assertEqual(check.warnings, [])
         output = self.root/'output'
         with patch('Model.pipeline.convert_all', side_effect=synthetic_convert):
-            result = run_folder_pipeline(check.data, check.table_rows, self.specs, output, False, self.config,
-                                         confirm_warnings=lambda warnings: True)
+            result = run_folder_pipeline(check.data, check.table_rows, self.specs, output, False, self.config)
         self.assertEqual(result.sliced_pdfs_count, 4)
         for index, row in enumerate(check.table_rows, 1):
             base = output/'Отчет'/folder_name(row.address, account=row.account)
