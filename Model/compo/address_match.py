@@ -13,7 +13,8 @@ from constants import resource
 
 from ..address_module import AddressNormaliser
 
-_SKIP = {"индекс", "обл", "р-н", "г", "с", "п", "рп", "нп"}
+_LOCALITY = {"г", "с", "п", "рп", "нп"}
+_SKIP = {"индекс", "обл", "р-н"}
 _STREET = {"тер", "мкр", "кв-л", "ш", "пр-кт", "пр-д", "ул", "пер", "наб", "бул", "пл", "туп", "жд ст"}
 _HOUSE_LETTER = re.compile(r"^(\d[\d/]*)\s*([а-я])$")
 # В реестрах УК и некоторых таблицах перед д./корп./лит./кв. нет запятой:
@@ -55,19 +56,22 @@ class AddressKey:
     fixed: frozenset          # (вид, значение): д, лит, корп, стр, кв, оф
     streets: frozenset        # названия улиц, территорий, микрорайонов
     unknown: frozenset        # нераспознанные части
+    localities: frozenset     # названия городов, сёл и посёлков с явным маркером
 
     def matches(self, other: "AddressKey") -> bool:
         """self - адрес из таблицы, other - адрес из письма."""
         if self.fixed != other.fixed:
             return False
+        if self.localities and other.localities and self.localities.isdisjoint(other.localities):
+            return False
         names = other.streets | other.unknown
-        return self.streets <= names and self.unknown <= names
+        return self.streets <= names and self.unknown <= (names | other.localities)
 
 
 def address_key(raw: str, config_path: str | Path | None = None) -> AddressKey:
     n = _norm(config_path)
     prepared = _INLINE_LIT.sub(r", \1", _INLINE_NUM.sub(r", \1", raw))
-    fixed, streets, unknown = set(), set(), set()
+    fixed, streets, unknown, localities = set(), set(), set(), set()
     for chunk in prepared.split(","):
         chunk = n._clean(chunk)
         if not chunk:
@@ -76,7 +80,9 @@ def address_key(raw: str, config_path: str | Path | None = None) -> AddressKey:
         value = _text(value)
         if canon in _SKIP or not value:
             continue
-        if canon == "д":
+        if canon in _LOCALITY:
+            localities.add(value)
+        elif canon == "д":
             m = _HOUSE_LETTER.match(value)
             if m:
                 value = m.group(1)
@@ -88,4 +94,4 @@ def address_key(raw: str, config_path: str | Path | None = None) -> AddressKey:
             unknown.add(value)
         else:
             fixed.add((canon, value))
-    return AddressKey(frozenset(fixed), frozenset(streets), frozenset(unknown))
+    return AddressKey(frozenset(fixed), frozenset(streets), frozenset(unknown), frozenset(localities))

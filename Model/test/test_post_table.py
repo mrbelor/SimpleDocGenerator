@@ -91,6 +91,21 @@ class PostTableTests(unittest.TestCase):
         self.assertEqual(self.distribute(), 0)
         self.assertEqual(old.read_bytes(), b"old")
 
+    def test_bare_city_matches_postal_city_prefix(self):
+        address = "Новосибирск, ул. Садовая, д. 2, кв. 5"
+        self.records = [{"address": address, "account": "001"}]
+        folder = self.root / "Отчет" / f"{address} - 001" / "1"
+        folder.mkdir(parents=True)
+        self.write_post(
+            ["ул. Садовая, д. 2, кв. 5, г. Бердск", "01", "01.03.2026", ""],
+            ["ул. Садовая, д. 2, кв. 6, г. Новосибирск", "02", "01.03.2026", ""],
+            ["ул. Садовая, д. 2, кв. 5, г. Новосибирск", "03", "01.03.2026", ""],
+        )
+        self.assertEqual(self.distribute(), 1)
+        wb = load_workbook(folder / "Почта.xlsx")
+        self.addCleanup(wb.close)
+        self.assertEqual(wb.active["B2"].value, "03")
+
     def test_missing_folder_and_overwrite_can_be_cancelled(self):
         old = self.folders[0] / "1" / "Почта.xlsx"
         old.write_bytes(b"old")
